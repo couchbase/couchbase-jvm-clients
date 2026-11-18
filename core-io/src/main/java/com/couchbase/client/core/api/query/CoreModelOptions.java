@@ -73,11 +73,11 @@ public final class CoreModelOptions {
 
   @Override
   public String toString() {
-    // raw is deliberately excluded, as it may contain secrets.
+    // raw and endpoint are deliberately excluded, as they may contain secrets.
     return "CoreModelOptions{" +
         "provider=" + provider +
         ", name=" + name +
-        ", endpoint=" + endpoint +
+        ", endpoint=" + (endpoint == null ? "null" : "<redacted>") +
         ", outputTokenLimit=" + outputTokenLimit +
         ", moderation=" + moderation +
         ", raw=" + (raw == null ? "null" : "<redacted>") +
