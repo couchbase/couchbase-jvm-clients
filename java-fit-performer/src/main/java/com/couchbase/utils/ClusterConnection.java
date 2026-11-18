@@ -23,6 +23,8 @@ import com.couchbase.client.java.Cluster;
 import com.couchbase.client.java.ClusterOptions;
 import com.couchbase.client.java.Collection;
 import com.couchbase.client.java.env.ClusterEnvironment;
+import com.couchbase.client.java.query.conversational.ConversationalQueryChat;
+import com.couchbase.client.performer.core.conversational.ChatRegistry;
 import com.couchbase.client.protocol.shared.DocLocation;
 import com.couchbase.client.protocol.transactions.DocId;
 
@@ -32,6 +34,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
+import static com.couchbase.client.java.query.conversational.ConversationalEndOptions.endOptions;
+
 
 public class ClusterConnection {
     private final Cluster cluster;
@@ -40,6 +44,8 @@ public class ClusterConnection {
     // Commands to run when this ClusterConnection is being closed.  Allows closing other related resources that have
     // the same lifetime.
     private final List<Runnable> onClusterConnectionClose;
+    // Conversational Query chats, keyed by the driver's chat_ref.
+    private final ChatRegistry<ConversationalQueryChat> conversationalQueryChats = new ChatRegistry<>();
 
     public ClusterConnection(String hostname,
                              Authenticator authenticator,
@@ -87,6 +93,10 @@ public class ClusterConnection {
         return cluster.core();
     }
 
+    public ChatRegistry<ConversationalQueryChat> conversationalQueryChats() {
+        return conversationalQueryChats;
+    }
+
     public Collection collection(DocId docId) {
         return cluster.bucket(docId.getBucketName())
                 .scope(docId.getScopeName())
@@ -123,11 +133,15 @@ public class ClusterConnection {
     }
 
     public void close() {
-        cluster.disconnect();
-        if (environmentOwnedByCaller != null) {
-            environmentOwnedByCaller.shutdown();
+        try {
+            conversationalQueryChats.endAll((chat, timeout) -> chat.end(endOptions().timeout(timeout)));
+        } finally {
+            cluster.disconnect();
+            if (environmentOwnedByCaller != null) {
+                environmentOwnedByCaller.shutdown();
+            }
+            onClusterConnectionClose.forEach(Runnable::run);
         }
-        onClusterConnectionClose.forEach(Runnable::run);
     }
 
     public void waitUntilReady(CollectionIdentifier collection) {
