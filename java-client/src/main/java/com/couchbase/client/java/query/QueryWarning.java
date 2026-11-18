@@ -16,6 +16,7 @@
 
 package com.couchbase.client.java.query;
 
+import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.error.ErrorCodeAndMessage;
 
 /**
@@ -27,7 +28,8 @@ public class QueryWarning {
 
   private final ErrorCodeAndMessage inner;
 
-  QueryWarning(final ErrorCodeAndMessage inner) {
+  @Stability.Internal
+  public QueryWarning(final ErrorCodeAndMessage inner) {
     this.inner = inner;
   }
 

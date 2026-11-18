@@ -19,6 +19,7 @@ package com.couchbase.client.java;
 import com.couchbase.client.core.Core;
 import com.couchbase.client.core.CoreLimiter;
 import com.couchbase.client.core.annotation.Stability;
+import com.couchbase.client.core.api.query.CoreConversationalQueryOps;
 import com.couchbase.client.core.api.query.CoreQueryMetaData;
 import com.couchbase.client.core.diagnostics.ClusterState;
 import com.couchbase.client.core.diagnostics.DiagnosticsResult;
@@ -29,9 +30,11 @@ import com.couchbase.client.core.env.OwnedOrExternal;
 import com.couchbase.client.core.env.PasswordAuthenticator;
 import com.couchbase.client.core.env.SeedNode;
 import com.couchbase.client.core.error.CouchbaseException;
+import com.couchbase.client.core.error.FeatureNotAvailableException;
 import com.couchbase.client.core.error.InvalidArgumentException;
 import com.couchbase.client.core.error.TimeoutException;
 import com.couchbase.client.core.error.context.ReducedQueryErrorContext;
+import com.couchbase.client.core.protostellar.query.ProtostellarCoreConversationalQueryOps;
 import com.couchbase.client.core.util.ConnectionString;
 import com.couchbase.client.java.analytics.AnalyticsOptions;
 import com.couchbase.client.java.analytics.AnalyticsResult;
@@ -52,6 +55,7 @@ import com.couchbase.client.java.query.QueryMetaData;
 import com.couchbase.client.java.query.QueryOptions;
 import com.couchbase.client.java.query.QueryResult;
 import com.couchbase.client.java.query.QueryRow;
+import com.couchbase.client.java.query.conversational.ConversationalQuery;
 import com.couchbase.client.java.search.SearchOptions;
 import com.couchbase.client.java.search.SearchQuery;
 import com.couchbase.client.java.search.SearchRequest;
@@ -390,6 +394,21 @@ public class Cluster implements Closeable {
    */
   public AnalyticsIndexManager analyticsIndexes() {
     return new AnalyticsIndexManager(this);
+  }
+
+  /**
+   * Provides access to conversational query: natural-language prompts that the query service turns into
+   * statements, and can execute.
+   *
+   * @throws FeatureNotAvailableException if connected with {@code couchbase2://}, which does not support it.
+   */
+  @Stability.Volatile
+  public ConversationalQuery conversationalQuery() {
+    CoreConversationalQueryOps ops = asyncCluster.couchbaseOps().conversationalQueryOps();
+    if (ops instanceof ProtostellarCoreConversationalQueryOps) {
+      throw new FeatureNotAvailableException("Conversational query cannot be used together with couchbase2://");
+    }
+    return new ConversationalQuery(ops, environment().jsonSerializer());
   }
 
   /**
