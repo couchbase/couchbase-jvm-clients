@@ -64,7 +64,7 @@ public class SubdocUtil {
     } else if (status == MemcacheProtocol.Status.SUBDOC_INVALID_COMBO.status()) {
       SubDocumentErrorContext e = createSubDocumentExceptionContext(request, SubDocumentOpResponseStatus.INVALID_COMBO, flexibleExtras, serverError);
       String msg = "Sub-document failed with error code INVALID_COMBO," +
-        " which probably means too many sub-document operations in a single request.";
+        " which usually means there are more sub-document operations in the request than the server allows.";
       return new InvalidArgumentException(msg, null, e);
     } else if (status == MemcacheProtocol.Status.INVALID_REQUEST.status()) {
       KeyValueErrorContext ec = new KeyValueErrorContext(request, decodedStatus, null);

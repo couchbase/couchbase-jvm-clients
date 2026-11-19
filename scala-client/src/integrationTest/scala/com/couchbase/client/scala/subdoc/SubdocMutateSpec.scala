@@ -802,33 +802,16 @@ class SubdocMutateSpec extends ScalaIntegrationTest {
     }
   }
 
+  @IgnoreWhen(clusterTypes = Array(ClusterType.MOCKED))
   @Test
-  def moreThan16(): Unit = {
+  def too_many_specs_fails(): Unit = {
     val content      = ujson.Obj("hello" -> "world")
     val (docId, cas) = prepare(content)
 
-    coll.mutateIn(
-      docId,
-      Array(
-        insert("foo0", "bar0"),
-        insert("foo1", "bar1"),
-        insert("foo2", "bar2"),
-        insert("foo3", "bar3"),
-        insert("foo4", "bar4"),
-        insert("foo5", "bar5"),
-        insert("foo6", "bar6"),
-        insert("foo7", "bar7"),
-        insert("foo8", "bar8"),
-        insert("foo9", "bar9"),
-        insert("foo10", "bar10"),
-        insert("foo11", "bar11"),
-        insert("foo12", "bar12"),
-        insert("foo13", "bar13"),
-        insert("foo14", "bar14"),
-        insert("foo15", "bar15"),
-        insert("foo16", "bar16")
-      )
-    ) match {
+    // More specs than any realistically configured server limit (the default is 16).
+    val specs = (0 until 1000).map(i => insert(s"foo$i", s"bar$i"))
+
+    coll.mutateIn(docId, specs) match {
       case Success(result)                        => assert(false, "should not succeed")
       case Failure(err: InvalidArgumentException) =>
       case Failure(err)                           => assert(false, s"unexpected error $err")

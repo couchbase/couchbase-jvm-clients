@@ -39,11 +39,10 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 import static com.couchbase.client.java.kv.GetAndLockOptions.getAndLockOptions;
 import static com.couchbase.client.java.kv.GetAndTouchOptions.getAndTouchOptions;
@@ -76,7 +75,6 @@ class KeyValueErrorIntegrationTest extends JavaIntegrationTest {
     cluster.disconnect();
   }
 
-  @IgnoreWhen(isProtostellarWillWorkLater = true) // Fails with DocumentNotFound rather than InvalidArgument when sending 17 projections.  Needs raising but very low priority.
   @Test
   void verifyGetExceptions() {
     DocumentNotFoundException thrown = assertThrows(
@@ -89,9 +87,32 @@ class KeyValueErrorIntegrationTest extends JavaIntegrationTest {
     assertThrows(InvalidArgumentException.class, () -> collection.get(""));
     assertThrows(InvalidArgumentException.class, () -> collection.get(null));
     assertThrows(InvalidArgumentException.class, () -> collection.get("", getOptions().withExpiry(true)));
+  }
 
-    List<String> tooManyFields = IntStream.rangeClosed(1, 17).boxed().map(Object::toString).collect(Collectors.toList());
-    assertThrows(InvalidArgumentException.class, () -> collection.get("foo", getOptions().project(tooManyFields)));
+  /**
+   * More paths than any realistically configured server limit (the default is 16).
+   */
+  private static List<String> tooManyProjections() {
+    List<String> paths = new ArrayList<>();
+    for (int i = 0; i < 1000; i++) {
+      paths.add("foo" + i);
+    }
+    return paths;
+  }
+
+  // On couchbase2, the gateway falls back to fetching the whole document, so the get succeeds.
+  @IgnoreWhen(clusterTypes = ClusterType.MOCKED, isProtostellar = true)
+  @Test
+  void getWithTooManyProjectionsFails() {
+    String id = UUID.randomUUID().toString();
+    collection.upsert(id, JsonObject.create().put("foo0", "bar"));
+
+    InvalidArgumentException e = assertThrows(
+      InvalidArgumentException.class,
+      () -> collection.get(id, getOptions().project(tooManyProjections()))
+    );
+    // The server's error context, e.g. "Request must contain at most 16 paths"
+    assertTrue(e.getMessage().contains("at most"), "Expected the server's limit in the message, but got: " + e.getMessage());
   }
 
   @Test

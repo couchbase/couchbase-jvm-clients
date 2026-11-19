@@ -52,6 +52,10 @@ case class GetOptions(
     * It combines the efficiency of a Sub-Document fetch, in that only specific fields need to be retrieved, with
     * the ease-of-handling of a regular fetch, in that the results can be handled as one JSON.
     *
+    * The server limits how many fields can be projected at a time (16 by default, including one for expiry if
+    * `withExpiry` is set; newer servers can be configured to allow more).  Projecting more fields than that makes
+    * the get fail with a `com.couchbase.client.core.error.InvalidArgumentException`.
+    *
     * @return a copy of this with the change applied, for chaining.
     */
   def project(value: Seq[String]): GetOptions = {

@@ -138,11 +138,14 @@ public class Collection internal constructor(
      * @param project Prunes the returned JSON content, retaining only the elements
      * rooted at the specified sub-document paths, as well as any intermediate
      * parent elements required to preserve the document structure.
-     * A maximum of 16 paths can be projected at a time (15 if `withExpiry` is true).
+     * The server limits how many paths can be projected at a time
+     * (16 by default, including one for expiry if `withExpiry` is true;
+     * newer servers can be configured to allow more).
      * To work around this limitation, consider specifying shallower paths or
      * fetching the whole document.
      *
      * @throws DocumentNotFoundException if a document with ID [id] is not found in the collection.
+     * @throws InvalidArgumentException if more paths are projected than the server allows.
      */
     public suspend fun get(
         id: String,
@@ -661,6 +664,9 @@ public class Collection internal constructor(
     /**
      * Retrieves specific fields of a document.
      *
+     * @throws InvalidArgumentException if there are more specs than the server allows
+     * (16 by default; newer servers can be configured to allow more).
+     *
      * @param block callback for processing the results, with [LookupInResult] as the receiver.
      *
      * @sample com.couchbase.client.kotlin.samples.subdocLookup
@@ -679,6 +685,9 @@ public class Collection internal constructor(
 
     /**
      * Retrieves specific fields of a document.
+     *
+     * @throws InvalidArgumentException if there are more specs than the server allows
+     * (16 by default; newer servers can be configured to allow more).
      *
      * @sample com.couchbase.client.kotlin.samples.subdocLookup
      * @sample com.couchbase.client.kotlin.samples.subdocLookupWithoutLambda
@@ -796,6 +805,12 @@ public class Collection internal constructor(
             .asFlow()
     }
 
+    /**
+     * Modifies specific fields of a document.
+     *
+     * @throws IllegalArgumentException if there are more specs than the server allows
+     * (16 by default; newer servers can be configured to allow more).
+     */
     public suspend fun mutateIn(
         id: String,
         common: CommonOptions = CommonOptions.Default,
@@ -831,6 +846,12 @@ public class Collection internal constructor(
         )
     }
 
+    /**
+     * Modifies specific fields of a document.
+     *
+     * @throws IllegalArgumentException if there are more specs than the server allows
+     * (16 by default; newer servers can be configured to allow more).
+     */
     public suspend fun mutateIn(
         id: String,
         spec: MutateInSpec,

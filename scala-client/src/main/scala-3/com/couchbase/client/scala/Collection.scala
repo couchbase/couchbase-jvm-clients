@@ -184,7 +184,9 @@ class Collection(
     *
     * @return on success, a `Success(MutateInResult)`, else a `Failure(CouchbaseException)`.  This could be `com
     *         .couchbase.client.core.error.DocumentDoesNotExistException`, indicating the document could not be
-    *         found. $ErrorHandling
+    *         found.  It could also be `com.couchbase.client.core.error.InvalidArgumentException` if there are
+    *         more specs than the server allows (16 by default; newer servers can be configured to allow more).
+    *         $ErrorHandling
     */
   def mutateIn(
       id: String,
@@ -277,7 +279,9 @@ class Collection(
     *
     * @return on success, a `Success(LookupInResult)`, else a `Failure(CouchbaseException)`.  This could be
     *         `com.couchbase.client.core.error.DocumentDoesNotExistException`, indicating the document could not be
-    *         found. $ErrorHandling
+    *         found.  It could also be `com.couchbase.client.core.error.InvalidArgumentException` if there are
+    *         more specs than the server allows (16 by default; newer servers can be configured to allow more).
+    *         $ErrorHandling
     */
   def lookupIn(
       id: String,
