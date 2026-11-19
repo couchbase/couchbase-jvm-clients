@@ -748,31 +748,25 @@ class SubdocMutateIntegrationTest extends JavaIntegrationTest {
     }
 
 
-    @IgnoreWhen(isProtostellarWillWorkLater = true) // Needs ING-372
-    @Test
-    void moreThan16() {
-        JsonObject content = JsonObject.create().put("hello", "world");
-        String docId = prepare(content);
+    /**
+     * More specs than any realistically configured server limit (the default is 16).
+     */
+    private static List<MutateInSpec> tooManySpecs() {
+        List<MutateInSpec> specs = new ArrayList<>();
+        for (int i = 0; i < 1000; i++) {
+            specs.add(MutateInSpec.insert("foo" + i, "bar" + i));
+        }
+        return specs;
+    }
 
-        assertThrows(InvalidArgumentException.class, () ->
-                coll.mutateIn(docId,
-                        Arrays.asList(MutateInSpec.insert("foo0", "bar0"),
-                                MutateInSpec.insert("foo1", "bar1"),
-                                MutateInSpec.insert("foo2", "bar2"),
-                                MutateInSpec.insert("foo3", "bar3"),
-                                MutateInSpec.insert("foo4", "bar4"),
-                                MutateInSpec.insert("foo5", "bar5"),
-                                MutateInSpec.insert("foo6", "bar6"),
-                                MutateInSpec.insert("foo7", "bar7"),
-                                MutateInSpec.insert("foo8", "bar8"),
-                                MutateInSpec.insert("foo9", "bar9"),
-                                MutateInSpec.insert("foo10", "bar10"),
-                                MutateInSpec.insert("foo11", "bar11"),
-                                MutateInSpec.insert("foo12", "bar12"),
-                                MutateInSpec.insert("foo13", "bar13"),
-                                MutateInSpec.insert("foo14", "bar14"),
-                                MutateInSpec.insert("foo15", "bar15"),
-                                MutateInSpec.insert("foo16", "bar16"))));
+    @IgnoreWhen(clusterTypes = ClusterType.MOCKED, isProtostellarWillWorkLater = true) // Needs ING-372
+    @Test
+    void tooManySpecsFails() {
+        String docId = prepare(JsonObject.create().put("hello", "world"));
+
+        InvalidArgumentException e = assertThrows(InvalidArgumentException.class, () -> coll.mutateIn(docId, tooManySpecs()));
+        // The server's error context, e.g. "Request must contain at most 16 paths"
+        assertTrue(e.getMessage().contains("at most"), "Expected the server's limit in the message, but got: " + e.getMessage());
     }
 
     @Test

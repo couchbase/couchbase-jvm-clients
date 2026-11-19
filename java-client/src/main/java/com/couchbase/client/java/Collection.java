@@ -31,6 +31,7 @@ import com.couchbase.client.core.error.DocumentNotFoundException;
 import com.couchbase.client.core.error.DocumentNotFoundOnReplicaException;
 import com.couchbase.client.core.error.DocumentUnretrievableException;
 import com.couchbase.client.core.error.FeatureNotAvailableException;
+import com.couchbase.client.core.error.InvalidArgumentException;
 import com.couchbase.client.core.error.ReplicaIndexCurrentlyUnavailableException;
 import com.couchbase.client.core.error.ReplicaIndexOutOfBoundsException;
 import com.couchbase.client.core.error.TimeoutException;
@@ -792,6 +793,7 @@ public class Collection {
    * @return the {@link LookupInResult} once the lookup has been performed or failed.
    * @throws DocumentNotFoundException the given document id is not found in the collection.
    * @throws TimeoutException if the operation times out before getting a result.
+   * @throws InvalidArgumentException if there are more specs than the server allows (16 by default; newer servers can be configured to allow more).
    * @throws CouchbaseException for all other error reasons (acts as a base type and catch-all).
    */
   public LookupInResult lookupIn(final String id, List<LookupInSpec> specs) {
@@ -807,6 +809,7 @@ public class Collection {
    * @return the {@link LookupInResult} once the lookup has been performed or failed.
    * @throws DocumentNotFoundException the given document id is not found in the collection.
    * @throws TimeoutException if the operation times out before getting a result.
+   * @throws InvalidArgumentException if there are more specs than the server allows (16 by default; newer servers can be configured to allow more).
    * @throws CouchbaseException for all other error reasons (acts as a base type and catch-all).
    */
   public LookupInResult lookupIn(final String id, List<LookupInSpec> specs, final LookupInOptions options) {
@@ -904,6 +907,7 @@ public class Collection {
    * @throws DocumentNotFoundException the given document id is not found in the collection and replace mode is selected.
    * @throws DocumentExistsException the given document id is already present in the collection and insert is was selected.
    * @throws TimeoutException if the operation times out before getting a result.
+   * @throws InvalidArgumentException if there are more specs than the server allows (16 by default; newer servers can be configured to allow more).
    * @throws CouchbaseException for all other error reasons (acts as a base type and catch-all).
    */
   public MutateInResult mutateIn(final String id, final List<MutateInSpec> specs) {
@@ -920,6 +924,7 @@ public class Collection {
    * @throws DocumentNotFoundException the given document id is not found in the collection and replace mode is selected.
    * @throws DocumentExistsException the given document id is already present in the collection and insert is was selected.
    * @throws TimeoutException if the operation times out before getting a result.
+   * @throws InvalidArgumentException if there are more specs than the server allows (16 by default; newer servers can be configured to allow more).
    * @throws CouchbaseException for all other error reasons (acts as a base type and catch-all).
    */
   public MutateInResult mutateIn(final String id, final List<MutateInSpec> specs, final MutateInOptions options) {
