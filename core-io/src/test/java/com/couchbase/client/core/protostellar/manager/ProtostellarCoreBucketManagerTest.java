@@ -129,6 +129,27 @@ class ProtostellarCoreBucketManagerTest {
   }
 
   @Test
+  void zeroHistoryRetentionBytesIsNotSent() {
+    // 0 is the magma default as read back by getBucket(), but CNG rejects it.
+    CoreBucketSettings settings = new TestBucketSettings() {
+      @Override public CoreStorageBackend storageBackend() { return CoreStorageBackend.MAGMA; }
+      @Override public Long historyRetentionBytes() { return 0L; }
+      @Override public Duration historyRetentionDuration() { return Duration.ZERO; }
+    };
+
+    CreateBucketRequest create = ProtostellarCoreBucketManagerRequests
+      .createBucketRequest(core, settings, CoreCommonOptions.DEFAULT)
+      .request();
+    UpdateBucketRequest update = ProtostellarCoreBucketManagerRequests
+      .updateBucketRequest(core, settings, CoreCommonOptions.DEFAULT)
+      .request();
+
+    assertFalse(create.hasHistoryRetentionBytes());
+    assertFalse(update.hasHistoryRetentionBytes());
+    assertEquals(0, update.getHistoryRetentionDurationSecs());
+  }
+
+  @Test
   void listBucketsReadsHistoryRetentionForMagma() {
     CoreBucketSettings settings = ProtostellarCoreBucketManager.extracted(ListBucketsResponse.Bucket.newBuilder()
       .setBucketName("test")

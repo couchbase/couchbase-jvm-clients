@@ -49,6 +49,16 @@ public class ProtostellarCoreBucketManagerRequests {
   private ProtostellarCoreBucketManagerRequests() {
   }
 
+  /**
+   * The cluster manager treats a historyRetentionBytes of 0 as "no size limit", and it's the default for magma buckets,
+   * so it's what getBucket() returns unless it's been changed.
+   * But CNG rejects any value under 2048MiB, including 0.  So don't send 0, which keeps the common
+   * getBucket() -> modify -> updateBucket() pattern working.
+   */
+  private static boolean shouldSendHistoryRetentionBytes(CoreBucketSettings settings) {
+    return settings.historyRetentionBytes() != null && settings.historyRetentionBytes() != 0;
+  }
+
   public static ProtostellarRequest<CreateBucketRequest> createBucketRequest(
     CoreProtostellar core,
     CoreBucketSettings settings,
@@ -164,7 +174,7 @@ public class ProtostellarCoreBucketManagerRequests {
       request.setHistoryRetentionCollectionDefault(settings.historyRetentionCollectionDefault());
     }
 
-    if (settings.historyRetentionBytes() != null) {
+    if (shouldSendHistoryRetentionBytes(settings)) {
       request.setHistoryRetentionBytes(settings.historyRetentionBytes());
     }
 
@@ -268,7 +278,7 @@ public class ProtostellarCoreBucketManagerRequests {
       request.setHistoryRetentionCollectionDefault(settings.historyRetentionCollectionDefault());
     }
 
-    if (settings.historyRetentionBytes() != null) {
+    if (shouldSendHistoryRetentionBytes(settings)) {
       request.setHistoryRetentionBytes(settings.historyRetentionBytes());
     }
 
