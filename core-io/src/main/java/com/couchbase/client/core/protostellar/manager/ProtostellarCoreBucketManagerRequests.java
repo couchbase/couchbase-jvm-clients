@@ -43,7 +43,6 @@ import java.time.Duration;
 import static com.couchbase.client.core.manager.bucket.CoreStorageBackend.COUCHSTORE;
 import static com.couchbase.client.core.manager.bucket.CoreStorageBackend.MAGMA;
 import static com.couchbase.client.core.protostellar.CoreProtostellarUtil.createSpan;
-import static com.couchbase.client.core.protostellar.CoreProtostellarUtil.unsupportedCurrentlyInProtostellar;
 
 @Stability.Internal
 public class ProtostellarCoreBucketManagerRequests {
@@ -161,10 +160,16 @@ public class ProtostellarCoreBucketManagerRequests {
       throw new UnsupportedOperationException("numVBuckets is not yet supported when using couchbase2");
     }
 
-    if (settings.historyRetentionCollectionDefault() != null
-      || settings.historyRetentionDuration() != null
-      || settings.historyRetentionBytes() != null) {
-      throw unsupportedCurrentlyInProtostellar();
+    if (settings.historyRetentionCollectionDefault() != null) {
+      request.setHistoryRetentionCollectionDefault(settings.historyRetentionCollectionDefault());
+    }
+
+    if (settings.historyRetentionBytes() != null) {
+      request.setHistoryRetentionBytes(settings.historyRetentionBytes());
+    }
+
+    if (settings.historyRetentionDuration() != null) {
+      request.setHistoryRetentionDurationSecs((int) settings.historyRetentionDuration().getSeconds());
     }
 
     if (settings.conflictResolutionType() != null) {
@@ -257,6 +262,18 @@ public class ProtostellarCoreBucketManagerRequests {
 
     if (settings.minimumDurabilityLevel() != null) {
       request.setMinimumDurabilityLevel(CoreProtostellarUtil.convert(settings.minimumDurabilityLevel()));
+    }
+
+    if (settings.historyRetentionCollectionDefault() != null) {
+      request.setHistoryRetentionCollectionDefault(settings.historyRetentionCollectionDefault());
+    }
+
+    if (settings.historyRetentionBytes() != null) {
+      request.setHistoryRetentionBytes(settings.historyRetentionBytes());
+    }
+
+    if (settings.historyRetentionDuration() != null) {
+      request.setHistoryRetentionDurationSecs((int) settings.historyRetentionDuration().getSeconds());
     }
 
     Duration timeout = CoreProtostellarUtil.managementTimeout(opts.timeout(), core);
