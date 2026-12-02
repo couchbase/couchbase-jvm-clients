@@ -991,7 +991,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
     return status == NOT_FOUND || status == NOT_STORED;
   }
 
-  private static void markComplete(KeyValueRequest<?> request, Throwable failure) {
+  static void markComplete(KeyValueRequest<?> request, Throwable failure) {
     if (failure == null || failure instanceof DocumentNotFoundException) {
       request.context().logicallyComplete();
     } else {

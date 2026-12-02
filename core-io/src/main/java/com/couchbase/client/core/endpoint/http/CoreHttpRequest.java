@@ -113,7 +113,7 @@ public class CoreHttpRequest extends BaseRequest<CoreHttpResponse>
     }
     core.send(this);
     return response()
-        .whenComplete((r, t) -> context().logicallyComplete());
+        .whenComplete((r, t) -> context().logicallyComplete(t));
   }
 
   @Override
