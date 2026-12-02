@@ -18,6 +18,7 @@ package com.couchbase.client.core.util;
 import com.couchbase.client.core.Core;
 import com.couchbase.client.core.CoreContext;
 import com.couchbase.client.core.CoreResources;
+import com.couchbase.client.core.cnc.RequestSpan;
 import com.couchbase.client.core.cnc.RequestTracer;
 import com.couchbase.client.core.cnc.apptelemetry.collector.AppTelemetryCollector;
 import com.couchbase.client.core.cnc.metrics.AbstractMeter;
@@ -27,10 +28,18 @@ import com.couchbase.client.core.cnc.tracing.TracingDecorator;
 import com.couchbase.client.core.env.Authenticator;
 import com.couchbase.client.core.env.CoreEnvironment;
 import com.couchbase.client.core.env.PasswordAuthenticator;
+import com.couchbase.client.core.env.TimeoutConfig;
+import com.couchbase.client.core.error.CouchbaseException;
+import com.couchbase.client.core.msg.Request;
+import com.couchbase.client.core.retry.BestEffortRetryStrategy;
+import org.mockito.stubbing.Answer;
 
 import java.util.ArrayList;
 import java.util.function.Function;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -49,8 +58,49 @@ public class MockUtil {
    * Returns a mock core with the given {@link CoreEnvironment} and mock {@link CoreContext}.
    */
   public static Core mockCore(CoreEnvironment env) {
+    return mockCore(env, NoopRequestTracer.INSTANCE);
+  }
+
+  /**
+   * Returns a mock core that fails every request passed to {@link Core#send}
+   * with a {@link CouchbaseException}.
+   * <p>
+   * The tracer returns the given span for every request, so tests can verify how it was ended.
+   * The environment returns the default timeout config and retry strategy,
+   * so request constructors work.
+   * <p>
+   * The request is failed synchronously, inside the call to {@code send}.
+   */
+  public static Core mockCoreThatFailsRequests(RequestSpan span) {
+    CoreEnvironment env = mock(CoreEnvironment.class);
+    when(env.timeoutConfig()).thenReturn(TimeoutConfig.create());
+    when(env.retryStrategy()).thenReturn(BestEffortRetryStrategy.INSTANCE);
+
+    RequestTracer tracer = mock(RequestTracer.class);
+    when(tracer.requestSpan(any(), any())).thenReturn(span);
+
+    Core core = mockCore(env, tracer);
+    Answer<Void> fail = invocation -> {
+      Request<?> request = invocation.getArgument(0);
+      request.fail(new CouchbaseException("simulated failure"));
+      return null;
+    };
+    doAnswer(fail).when(core).send(any(Request.class));
+    doAnswer(fail).when(core).send(any(Request.class), anyBoolean());
+    return core;
+  }
+
+  /**
+   * Returns a mock core with the given {@link CoreEnvironment} and {@link RequestTracer},
+   * and a mock {@link CoreContext}.
+   */
+  private static Core mockCore(
+    CoreEnvironment env,
+    RequestTracer tracer
+  ) {
     return mockCore(
       env,
+      tracer,
       core -> {
         CoreContext ctx = mock(CoreContext.class);
         Authenticator authenticator = PasswordAuthenticator.create("username", "password");
@@ -83,17 +133,17 @@ public class MockUtil {
   }
 
   /**
-   * Returns a mock core with the given {@link CoreEnvironment}
+   * Returns a mock core with the given {@link CoreEnvironment} and {@link RequestTracer},
    * and a {@link CoreContext} returned by the given factory function.
    */
   private static Core mockCore(
     CoreEnvironment env,
+    RequestTracer tracer,
     Function<Core, CoreContext> coreContextFactory
   ) {
     TracingDecorator tracingDecorator = new TracingDecorator(new ArrayList<>());
-    RequestTracer noopTracer = NoopRequestTracer.INSTANCE;
     AbstractMeter meter = new AbstractMeter(NoopMeter.INSTANCE, new ArrayList<>());
-    CoreResources coreResources = new CoreResources(noopTracer, tracingDecorator, meter);
+    CoreResources coreResources = new CoreResources(tracer, tracingDecorator, meter);
 
     Core core = mock(Core.class);
     when(core.coreResources()).thenReturn(coreResources);
