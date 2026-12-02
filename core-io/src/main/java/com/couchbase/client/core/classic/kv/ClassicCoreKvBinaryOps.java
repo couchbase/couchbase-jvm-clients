@@ -49,6 +49,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 import static com.couchbase.client.core.classic.ClassicExpiryHelper.encode;
+import static com.couchbase.client.core.classic.kv.ClassicCoreKvOps.markComplete;
 import static com.couchbase.client.core.util.Validators.notNull;
 import static com.couchbase.client.core.util.Validators.notNullOrEmpty;
 import static java.util.Objects.requireNonNull;
@@ -84,7 +85,8 @@ public class ClassicCoreKvBinaryOps implements CoreKvBinaryOps {
   public CoreAsyncResponse<CoreMutationResult> appendAsync(final String id, final byte[] content,
                                                            final CoreCommonOptions options, final long cas, final CoreDurability durability) {
     AppendRequest request = appendRequestClassic(id, content, options, cas, durability);
-    CompletableFuture<CoreMutationResult> future =  BinaryAccessor.append(core, request, id, keyspace, durability);
+    CompletableFuture<CoreMutationResult> future =  BinaryAccessor.append(core, request, id, keyspace, durability)
+        .whenComplete((response, failure) -> markComplete(request, failure));
     return ClassicHelper.newAsyncResponse(request, future);
   }
 
@@ -118,7 +120,8 @@ public class ClassicCoreKvBinaryOps implements CoreKvBinaryOps {
   public CoreAsyncResponse<CoreMutationResult> prependAsync(final String id, final byte[] content,
       final CoreCommonOptions options, final long cas, final CoreDurability durability) {
     PrependRequest request = prependRequestClassic(id, content, options, cas, durability);
-    CompletableFuture<CoreMutationResult> future =  BinaryAccessor.prepend(core, request, id, keyspace, durability);
+    CompletableFuture<CoreMutationResult> future =  BinaryAccessor.prepend(core, request, id, keyspace, durability)
+        .whenComplete((response, failure) -> markComplete(request, failure));
     return ClassicHelper.newAsyncResponse(request, future);
   }
 
@@ -150,7 +153,8 @@ public class ClassicCoreKvBinaryOps implements CoreKvBinaryOps {
       long delta, Optional<Long> initial, CoreDurability durability) {
     IncrementRequest request = incrementRequestClassic(id, options, expiry, delta, initial, durability);
     CompletableFuture<CoreCounterResult> future =   BinaryAccessor.increment(core, request, id,
-        keyspace, durability);
+        keyspace, durability)
+        .whenComplete((response, failure) -> markComplete(request, failure));
     return ClassicHelper.newAsyncResponse(request, future);
   }
 
@@ -185,7 +189,8 @@ public class ClassicCoreKvBinaryOps implements CoreKvBinaryOps {
     notNull(options, "DecrementOptions", () -> ReducedKeyValueErrorContext.create(id, collectionIdentifier()));
     DecrementRequest request = decrementRequestClassic(id, options, expiry, delta, initial, durability);
     CompletableFuture<CoreCounterResult> future =   BinaryAccessor.decrement(core, request, id,
-        keyspace, durability);
+        keyspace, durability)
+        .whenComplete((response, failure) -> markComplete(request, failure));
     return ClassicHelper.newAsyncResponse(request, future);
   }
 
