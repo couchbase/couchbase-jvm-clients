@@ -63,7 +63,8 @@ public class Capabilities {
             Caps.SDK_HTTP_400_INVALID_ARGUMENT,
             Caps.SDK_USER_MANAGER,
             Caps.SDK_USER_MANAGER_GET_ALL_USERS_RETURNS_ALL_DOMAINS,
-            Caps.SDK_TRACKS_BUCKET_INCARNATION
+            Caps.SDK_TRACKS_BUCKET_INCARNATION,
+            Caps.SDK_SUBDOC_INCREASED_MAX_PATHS
         );
     }
 }
