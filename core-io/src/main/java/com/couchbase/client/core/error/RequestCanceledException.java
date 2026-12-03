@@ -46,7 +46,7 @@ public class RequestCanceledException extends CouchbaseException {
   @Stability.Internal
   public static RequestCanceledException reactiveCancellation(@Nullable AbstractContext context) {
     CancellationErrorContext ctx = context == null ? null : new CancellationErrorContext(context);
-    throw new RequestCanceledException("Request cancelled as its reactive chain was cancelled", CancellationReason.REACTIVE, ctx);
+    return new RequestCanceledException("Request cancelled as its reactive chain was cancelled", CancellationReason.REACTIVE, ctx);
   }
 
   @Override

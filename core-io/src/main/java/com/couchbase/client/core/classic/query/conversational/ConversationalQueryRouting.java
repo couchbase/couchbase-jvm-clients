@@ -17,8 +17,8 @@
 package com.couchbase.client.core.classic.query.conversational;
 
 import com.couchbase.client.core.annotation.Stability;
-import com.couchbase.client.core.error.ChatCurrentlyUnavailableException;
-import com.couchbase.client.core.error.CouchbaseException;
+import com.couchbase.client.core.classic.query.conversational.ConversationalQueryErrors.ChatOperation;
+import com.couchbase.client.core.error.ConversationalChatCurrentlyUnavailableException;
 import com.couchbase.client.core.error.FeatureNotAvailableException;
 import com.couchbase.client.core.error.ServiceNotAvailableException;
 import com.couchbase.client.core.service.ServiceType;
@@ -49,19 +49,23 @@ class ConversationalQueryRouting {
 
   // Used for ASK, PAUSE and END, which must go to the retained owner.
   static HostAndServicePorts resolveOwner(ClusterTopology topology,
-                                          String chatId,
                                           @Nullable String owner,
-                                          String operation) {
+                                          ChatOperation chat) {
+    // Checked first, as feature detection takes precedence over owner resolution.
     List<HostAndServicePorts> candidates = chatNodes(topology);
     if (owner == null) {
-      // Deliberate RFC divergence: with no retained owner this is a usage error, not ChatCurrentlyUnavailableException.
-      throw new CouchbaseException("Cannot " + operation + " chat " + chatId + " as routing information is not available.  One possible cause: if an operation other than resume is being performed on a chat that has been paused.");
+      throw new ConversationalChatCurrentlyUnavailableException("No query node is retained for this chat. One possible cause: the chat was paused, and must be resumed before this operation.", chat.errorContext(null));
     }
     HostAndServicePorts found = findOwner(candidates, owner);
     if (found == null) {
-      throw new ChatCurrentlyUnavailableException("The query node for this chat is no longer in the cluster", null);
+      throw new ConversationalChatCurrentlyUnavailableException("The query node for this chat is no longer in the cluster, or no longer has a usable query endpoint", chat.errorContext(null));
     }
     return found;
+  }
+
+  // Used for RESUME, to check whether the node it was sent to can still be used.
+  static boolean isChatNode(ClusterTopology topology, String nodeUuid) {
+    return findOwner(chatNodes(topology), nodeUuid) != null;
   }
 
   // Used for RESUME, which per RFC goes to the retained owner if it is resolvable, else selects a node as for BEGIN.

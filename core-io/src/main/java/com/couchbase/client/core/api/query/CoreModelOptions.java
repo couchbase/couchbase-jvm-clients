@@ -21,7 +21,8 @@ import com.couchbase.client.core.deps.com.fasterxml.jackson.databind.node.Object
 import org.jspecify.annotations.Nullable;
 
 /**
- * Empty strings, zero and empty maps are treated as unset.
+ * Values are sent as supplied, so empty strings and zero are not treated as unset.
+ * An empty raw map is treated as unset, since it adds no model configuration.
  */
 @Stability.Internal
 public final class CoreModelOptions {
@@ -38,16 +39,12 @@ public final class CoreModelOptions {
                           @Nullable Integer outputTokenLimit,
                           @Nullable Boolean moderation,
                           @Nullable ObjectNode raw) {
-    this.provider = emptyToNull(provider);
-    this.name = emptyToNull(name);
-    this.endpoint = emptyToNull(endpoint);
-    this.outputTokenLimit = outputTokenLimit == null || outputTokenLimit == 0 ? null : outputTokenLimit;
+    this.provider = provider;
+    this.name = name;
+    this.endpoint = endpoint;
+    this.outputTokenLimit = outputTokenLimit;
     this.moderation = moderation;
     this.raw = raw == null || raw.isEmpty() ? null : raw;
-  }
-
-  private static @Nullable String emptyToNull(@Nullable String s) {
-    return s == null || s.isEmpty() ? null : s;
   }
 
   public @Nullable String provider() {

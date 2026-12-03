@@ -18,9 +18,11 @@ package com.couchbase.client.core.error.context;
 
 import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.cnc.AbstractContext;
+import com.couchbase.client.core.cnc.Context;
 import com.couchbase.client.core.diagnostics.WaitUntilReadyContext;
 import com.couchbase.client.core.kv.RangeScanContext;
 import com.couchbase.client.core.msg.RequestContext;
+import org.jspecify.annotations.Nullable;
 
 import java.util.Map;
 
@@ -31,10 +33,10 @@ import java.util.Map;
 @Stability.Uncommitted
 public class CancellationErrorContext extends ErrorContext {
 
-  private final RequestContext requestContext;
-  private final AbstractContext context;
+  private final @Nullable RequestContext requestContext;
+  private final @Nullable AbstractContext context;
 
-  public CancellationErrorContext(RequestContext requestContext) {
+  public CancellationErrorContext(@Nullable RequestContext requestContext) {
     super(null);
     this.requestContext = requestContext;
     this.context = null;
@@ -60,7 +62,7 @@ public class CancellationErrorContext extends ErrorContext {
   /**
    * Returns the underlying request context (if present) for debug reasons.
    */
-  public RequestContext requestContext() {
+  public @Nullable RequestContext requestContext() {
     return requestContext;
   }
 
@@ -70,7 +72,7 @@ public class CancellationErrorContext extends ErrorContext {
    * @return (nullable) Returns null if no information is available,
    * or if this error context is not associated with a "wait until ready" request.
    */
-  public WaitUntilReadyContext getWaitUntilReadyContext() {
+  public @Nullable WaitUntilReadyContext getWaitUntilReadyContext() {
     return context instanceof WaitUntilReadyContext ? (WaitUntilReadyContext) context : null;
   }
 
@@ -80,8 +82,19 @@ public class CancellationErrorContext extends ErrorContext {
    * @return (nullable) Returns null if no information is available,
    * or if this error context is not associated with a "range scan" request.
    */
-  public RangeScanContext getRangeScanContext() {
+  public @Nullable RangeScanContext getRangeScanContext() {
     return context instanceof RangeScanContext ? (RangeScanContext) context : null;
+  }
+
+  /**
+   * Returns the context this one wraps, if any; for example, the error context of a query response that reported
+   * a timeout.
+   *
+   * @return the wrapped context, or null if this context does not wrap another one.
+   */
+  @Stability.Internal
+  public @Nullable Context context() {
+    return context;
   }
 
 }
