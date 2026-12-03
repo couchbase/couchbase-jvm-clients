@@ -28,7 +28,6 @@ public final class CoreModelOptions {
   private final @Nullable String provider;
   private final @Nullable String name;
   private final @Nullable String endpoint;
-  private final @Nullable String region;
   private final @Nullable Integer outputTokenLimit;
   private final @Nullable Boolean moderation;
   private final @Nullable ObjectNode raw;
@@ -36,14 +35,12 @@ public final class CoreModelOptions {
   public CoreModelOptions(@Nullable String provider,
                           @Nullable String name,
                           @Nullable String endpoint,
-                          @Nullable String region,
                           @Nullable Integer outputTokenLimit,
                           @Nullable Boolean moderation,
                           @Nullable ObjectNode raw) {
     this.provider = emptyToNull(provider);
     this.name = emptyToNull(name);
     this.endpoint = emptyToNull(endpoint);
-    this.region = emptyToNull(region);
     this.outputTokenLimit = outputTokenLimit == null || outputTokenLimit == 0 ? null : outputTokenLimit;
     this.moderation = moderation;
     this.raw = raw == null || raw.isEmpty() ? null : raw;
@@ -65,10 +62,6 @@ public final class CoreModelOptions {
     return endpoint;
   }
 
-  public @Nullable String region() {
-    return region;
-  }
-
   public @Nullable Integer outputTokenLimit() {
     return outputTokenLimit;
   }
@@ -88,7 +81,6 @@ public final class CoreModelOptions {
         "provider=" + provider +
         ", name=" + name +
         ", endpoint=" + endpoint +
-        ", region=" + region +
         ", outputTokenLimit=" + outputTokenLimit +
         ", moderation=" + moderation +
         ", raw=" + (raw == null ? "null" : "<redacted>") +

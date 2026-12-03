@@ -477,8 +477,6 @@ object ConversationalQuery {
 
       /** Allows providing custom query request parameters, for advanced usage.
         *
-        * Parameter names beginning with `natural` (case-insensitively) are reserved and will fail the operation.
-        *
         * Note that the values will be passed through a JSON encoder, so do not provide already encoded JSON as the
         * value. If you want to pass objects or arrays, you can use `JsonObject` and `JsonArray` respectively.
         *
