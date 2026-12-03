@@ -73,6 +73,17 @@ public class QueryRequest
                       final Authenticator authenticator, final String statement, final byte[] query, boolean idempotent,
                       final String contextId, final RequestSpan span, final String bucket, final String scope,
                       final NodeIdentifier target, final boolean parametersUsed) {
+    this(timeout, ctx, retryStrategy, authenticator, statement, query, idempotent, contextId, span, bucket, scope,
+        target, parametersUsed, true);
+  }
+
+  /**
+   * @param traceStatement false to never set the statement as a span attribute.
+   */
+  protected QueryRequest(Duration timeout, CoreContext ctx, RetryStrategy retryStrategy,
+                         final Authenticator authenticator, final String statement, final byte[] query, boolean idempotent,
+                         final String contextId, final RequestSpan span, final String bucket, final String scope,
+                         final NodeIdentifier target, final boolean parametersUsed, final boolean traceStatement) {
     super(timeout, ctx, retryStrategy, span);
     this.query = query;
     this.statement = statement;
@@ -87,7 +98,9 @@ public class QueryRequest
     if (span != null && !CbTracing.isInternalSpan(span)) {
       TracingDecorator tip = ctx.coreResources().tracingDecorator();
       tip.provideLowCardinalityAttr(TracingAttribute.SERVICE, span, TracingIdentifiers.SERVICE_QUERY);
-      tip.provideQueryStatementIfSafe(TracingAttribute.STATEMENT, span, statement, parametersUsed);
+      if (traceStatement) {
+        tip.provideQueryStatementIfSafe(TracingAttribute.STATEMENT, span, statement, parametersUsed);
+      }
       if (bucket != null) {
         tip.provideLowCardinalityAttr(TracingAttribute.BUCKET_NAME, span, bucket);
       }

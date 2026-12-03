@@ -33,7 +33,8 @@ public class ConversationalQueryRequest extends QueryRequest {
   public ConversationalQueryRequest(Duration timeout, CoreContext ctx, RetryStrategy retryStrategy,
                                     Authenticator authenticator, String statement, byte[] query,
                                     boolean idempotent, String contextId, RequestSpan span, NodeIdentifier target) {
-    super(timeout, ctx, retryStrategy, authenticator, statement, query, idempotent, contextId, span, null, null, target, false);
+    // The statement is never a span attribute, as it contains the prompt.
+    super(timeout, ctx, retryStrategy, authenticator, statement, query, idempotent, contextId, span, null, null, target, false, false);
   }
 
   @Override
