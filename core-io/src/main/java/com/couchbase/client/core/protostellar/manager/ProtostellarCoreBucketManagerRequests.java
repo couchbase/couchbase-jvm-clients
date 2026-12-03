@@ -43,11 +43,20 @@ import java.time.Duration;
 import static com.couchbase.client.core.manager.bucket.CoreStorageBackend.COUCHSTORE;
 import static com.couchbase.client.core.manager.bucket.CoreStorageBackend.MAGMA;
 import static com.couchbase.client.core.protostellar.CoreProtostellarUtil.createSpan;
-import static com.couchbase.client.core.protostellar.CoreProtostellarUtil.unsupportedCurrentlyInProtostellar;
 
 @Stability.Internal
 public class ProtostellarCoreBucketManagerRequests {
   private ProtostellarCoreBucketManagerRequests() {
+  }
+
+  /**
+   * The cluster manager treats a historyRetentionBytes of 0 as "no size limit", and it's the default for magma buckets,
+   * so it's what getBucket() returns unless it's been changed.
+   * But CNG rejects any value under 2048MiB, including 0.  So don't send 0, which keeps the common
+   * getBucket() -> modify -> updateBucket() pattern working.
+   */
+  private static boolean shouldSendHistoryRetentionBytes(CoreBucketSettings settings) {
+    return settings.historyRetentionBytes() != null && settings.historyRetentionBytes() != 0;
   }
 
   public static ProtostellarRequest<CreateBucketRequest> createBucketRequest(
@@ -161,10 +170,16 @@ public class ProtostellarCoreBucketManagerRequests {
       throw new UnsupportedOperationException("numVBuckets is not yet supported when using couchbase2");
     }
 
-    if (settings.historyRetentionCollectionDefault() != null
-      || settings.historyRetentionDuration() != null
-      || settings.historyRetentionBytes() != null) {
-      throw unsupportedCurrentlyInProtostellar();
+    if (settings.historyRetentionCollectionDefault() != null) {
+      request.setHistoryRetentionCollectionDefault(settings.historyRetentionCollectionDefault());
+    }
+
+    if (shouldSendHistoryRetentionBytes(settings)) {
+      request.setHistoryRetentionBytes(settings.historyRetentionBytes());
+    }
+
+    if (settings.historyRetentionDuration() != null) {
+      request.setHistoryRetentionDurationSecs((int) settings.historyRetentionDuration().getSeconds());
     }
 
     if (settings.conflictResolutionType() != null) {
@@ -257,6 +272,18 @@ public class ProtostellarCoreBucketManagerRequests {
 
     if (settings.minimumDurabilityLevel() != null) {
       request.setMinimumDurabilityLevel(CoreProtostellarUtil.convert(settings.minimumDurabilityLevel()));
+    }
+
+    if (settings.historyRetentionCollectionDefault() != null) {
+      request.setHistoryRetentionCollectionDefault(settings.historyRetentionCollectionDefault());
+    }
+
+    if (shouldSendHistoryRetentionBytes(settings)) {
+      request.setHistoryRetentionBytes(settings.historyRetentionBytes());
+    }
+
+    if (settings.historyRetentionDuration() != null) {
+      request.setHistoryRetentionDurationSecs((int) settings.historyRetentionDuration().getSeconds());
     }
 
     Duration timeout = CoreProtostellarUtil.managementTimeout(opts.timeout(), core);
