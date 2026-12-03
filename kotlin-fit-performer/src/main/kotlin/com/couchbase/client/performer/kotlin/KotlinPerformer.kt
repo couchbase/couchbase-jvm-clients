@@ -70,6 +70,7 @@ class KotlinPerformer : CorePerformer() {
             .addSdkImplementationCaps(Caps.SDK_USER_MANAGER_NON_STANDARD_ERROR_HANDLING)
             .addSdkImplementationCaps(Caps.SDK_USER_MANAGER_ROLE_WILDCARDS_NOT_RESET)
             .addSdkImplementationCaps(Caps.SDK_TRACKS_BUCKET_INCARNATION)
+            .addSdkImplementationCaps(Caps.SDK_SUBDOC_INCREASED_MAX_PATHS)
             .addPerformerCaps(PerformerCaps.CLUSTER_CONFIG_CERT)
             .addPerformerCaps(PerformerCaps.CLUSTER_CONFIG_INSECURE)
     }
