@@ -288,7 +288,6 @@ class ConversationalQueryEncoding {
     if (credential instanceof CoreModelCredential.Capella && model != null) {
       List<String> unsupported = new ArrayList<>();
       if (model.endpoint() != null) unsupported.add("endpoint");
-      if (model.region() != null) unsupported.add("region");
       if (model.outputTokenLimit() != null) unsupported.add("outputTokenLimit");
       if (model.moderation() != null) unsupported.add("moderation");
       if (model.raw() != null) unsupported.add("raw");
@@ -334,9 +333,6 @@ class ConversationalQueryEncoding {
         }
         if (model.endpoint() != null) {
           config.put("endpoint", model.endpoint());
-        }
-        if (model.region() != null) {
-          config.put("region", model.region());
         }
         if (model.outputTokenLimit() != null) {
           config.put("output_token_limit", model.outputTokenLimit());

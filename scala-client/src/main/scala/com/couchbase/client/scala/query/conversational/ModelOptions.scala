@@ -18,7 +18,6 @@ case class ModelOptions(
     private[scala] val provider: Option[String] = None,
     private[scala] val name: Option[String] = None,
     private[scala] val endpoint: Option[String] = None,
-    private[scala] val region: Option[String] = None,
     private[scala] val outputTokenLimit: Option[Int] = None,
     private[scala] val moderation: Option[Boolean] = None,
     private[scala] val raw: Option[Map[String, Any]] = None
@@ -43,14 +42,6 @@ case class ModelOptions(
     * @return a copy of this with the change applied, for chaining.
     */
   def endpoint(value: String): ModelOptions = copy(endpoint = Some(value))
-
-  /** Sets the provider region.
-    *
-    * Not supported with [[ModelCredential.Capella]].
-    *
-    * @return a copy of this with the change applied, for chaining.
-    */
-  def region(value: String): ModelOptions = copy(region = Some(value))
 
   /** Sets the maximum number of tokens the model may output.
     *
@@ -84,7 +75,7 @@ case class ModelOptions(
 
   // raw may contain secrets.
   override def toString: String =
-    s"ModelOptions($provider,$name,$endpoint,$region,$outputTokenLimit,$moderation,${raw.map(_ =>
+    s"ModelOptions($provider,$name,$endpoint,$outputTokenLimit,$moderation,${raw.map(_ =>
         "<redacted>"
       )})"
 
@@ -93,7 +84,6 @@ case class ModelOptions(
       provider.orNull,
       name.orNull,
       endpoint.orNull,
-      region.orNull,
       outputTokenLimit.map(Int.box).orNull,
       moderation.map(Boolean.box).orNull,
       raw.map(v => JacksonTransformers.MAPPER.convertValue(v.asJava, classOf[ObjectNode])).orNull
