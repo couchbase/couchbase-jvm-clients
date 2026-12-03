@@ -62,7 +62,8 @@ public class Capabilities {
             Caps.SDK_SEARCH_CUSTOM_SCRIPT_QUERIES,
             Caps.SDK_HTTP_400_INVALID_ARGUMENT,
             Caps.SDK_USER_MANAGER,
-            Caps.SDK_USER_MANAGER_GET_ALL_USERS_RETURNS_ALL_DOMAINS
+            Caps.SDK_USER_MANAGER_GET_ALL_USERS_RETURNS_ALL_DOMAINS,
+            Caps.SDK_TRACKS_BUCKET_INCARNATION
         );
     }
 }
