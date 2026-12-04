@@ -63,6 +63,9 @@ case class User(
   def password(password: String): User = {
     copy(password = Some(password))
   }
+
+  override def toString: String =
+    s"User($username, $displayName, $groups, ${_roles}, ${password.map(_ => "<redacted>")})"
 }
 
 /** Associates a [[User]] with any derived properties, such as the effective roles inherited from groups.

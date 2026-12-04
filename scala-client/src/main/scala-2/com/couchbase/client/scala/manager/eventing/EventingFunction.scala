@@ -74,11 +74,17 @@ sealed trait EventingFunctionUrlAuth
 object EventingFunctionUrlAuth {
   case object None extends EventingFunctionUrlAuth
 
-  case class Basic(username: String, password: Option[String]) extends EventingFunctionUrlAuth
+  case class Basic(username: String, password: Option[String]) extends EventingFunctionUrlAuth {
+    override def toString: String = s"Basic($username, ${password.map(_ => "<redacted>")})"
+  }
 
-  case class Digest(username: String, password: Option[String]) extends EventingFunctionUrlAuth
+  case class Digest(username: String, password: Option[String]) extends EventingFunctionUrlAuth {
+    override def toString: String = s"Digest($username, ${password.map(_ => "<redacted>")})"
+  }
 
-  case class Bearer(key: String) extends EventingFunctionUrlAuth
+  case class Bearer(key: String) extends EventingFunctionUrlAuth {
+    override def toString: String = "Bearer(<redacted>)"
+  }
 }
 
 case class EventingFunctionConstantBinding(alias: String, literal: String)
