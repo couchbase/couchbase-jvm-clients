@@ -20,13 +20,18 @@ import com.couchbase.client.core.deps.io.netty.handler.ssl.util.InsecureTrustMan
 import com.couchbase.client.core.env.SecurityConfig
 import com.couchbase.client.kotlin.Cluster
 import com.couchbase.client.kotlin.Collection
+import com.couchbase.client.kotlin.CommonOptions
 import com.couchbase.client.kotlin.env.dsl.TrustSource
+import com.couchbase.client.kotlin.query.conversational.ConversationalQueryChat
+import com.couchbase.client.performer.core.conversational.ChatRegistry
 import com.couchbase.client.protocol.shared.ClusterConfig
 import com.couchbase.client.protocol.shared.ClusterConnectionCreateRequest
 import com.couchbase.client.protocol.shared.DocLocation
+import kotlinx.coroutines.runBlocking
 import kotlin.io.path.Path
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toKotlinDuration
 import com.couchbase.client.protocol.shared.Collection as FitCollection
 
 class ClusterConnection(req: ClusterConnectionCreateRequest) {
@@ -52,6 +57,19 @@ class ClusterConnection(req: ClusterConnectionCreateRequest) {
                 if (hasKvScanTimeoutSecs()) kvScanTimeout = kvScanTimeoutSecs.seconds
             }
         }
+    }
+
+    // Conversational Query chats, keyed by the driver's chat_ref.
+    val conversationalQueryChats = ChatRegistry<ConversationalQueryChat>()
+
+    /**
+     * Ends any stored chats, then disconnects. Blocks until done.
+     */
+    fun close() {
+        conversationalQueryChats.endAll { chat, timeout ->
+            runBlocking { chat.end(CommonOptions(timeout = timeout.toKotlinDuration())) }
+        }
+        runBlocking { cluster.disconnect() }
     }
 
     fun collection(loc: DocLocation): Collection {
