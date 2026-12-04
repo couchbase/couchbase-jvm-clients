@@ -71,6 +71,7 @@ class KotlinPerformer : CorePerformer() {
             .addSdkImplementationCaps(Caps.SDK_USER_MANAGER_ROLE_WILDCARDS_NOT_RESET)
             .addSdkImplementationCaps(Caps.SDK_TRACKS_BUCKET_INCARNATION)
             .addSdkImplementationCaps(Caps.SDK_SUBDOC_INCREASED_MAX_PATHS)
+            .addSdkImplementationCaps(Caps.SDK_CONVERSATIONAL_QUERY)
             .addPerformerCaps(PerformerCaps.CLUSTER_CONFIG_CERT)
             .addPerformerCaps(PerformerCaps.CLUSTER_CONFIG_INSECURE)
     }
@@ -100,9 +101,7 @@ class KotlinPerformer : CorePerformer() {
         responseObserver: StreamObserver<ClusterConnectionCloseResponse>,
     ) {
         try {
-            runBlocking {
-                clusterConnections[request.clusterConnectionId]!!.cluster.disconnect()
-            }
+            clusterConnections[request.clusterConnectionId]!!.close()
             clusterConnections.remove(request.clusterConnectionId)
             responseObserver.onNext(
                 ClusterConnectionCloseResponse.newBuilder()
@@ -119,7 +118,7 @@ class KotlinPerformer : CorePerformer() {
         request: DisconnectConnectionsRequest,
         responseObserver: StreamObserver<DisconnectConnectionsResponse>,
     ) {
-        clusterConnections.values.forEach { runBlocking { it.cluster.disconnect() } }
+        clusterConnections.values.forEach { it.close() }
         clusterConnections.clear()
         responseObserver.onNext(DisconnectConnectionsResponse.newBuilder().build())
         responseObserver.onCompleted()
