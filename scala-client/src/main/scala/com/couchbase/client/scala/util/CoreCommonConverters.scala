@@ -52,13 +52,7 @@ import com.couchbase.client.scala.query.{
   QueryStatus,
   QueryWarning
 }
-import com.couchbase.client.scala.query.conversational.{
-  ConversationalQueryMetaData,
-  ConversationalQueryOutput,
-  ConversationalQueryResult,
-  ModelCredential,
-  TokenUsage
-}
+import com.couchbase.client.scala.query.conversational.ConversationalQuery
 import com.couchbase.client.scala.search.result.{SearchFacetResult, SearchRowLocations}
 import com.couchbase.client.scala.util.DurationConversions._
 import reactor.core.publisher.{Flux, Mono}
@@ -223,16 +217,16 @@ private[scala] object CoreCommonConverters {
     }
   }
 
-  def convert(in: CoreConversationalQueryResult): ConversationalQueryResult = {
-    ConversationalQueryResult(
+  def convert(in: CoreConversationalQueryResult): ConversationalQuery.Result = {
+    ConversationalQuery.Result(
       in.rows.asScala.toSeq, // toSeq for 2.13
       convert(in.metaData),
       Option(in.generatedStatement)
     )
   }
 
-  def convert(in: CoreConversationalQueryMetaData): ConversationalQueryMetaData = {
-    ConversationalQueryMetaData(
+  def convert(in: CoreConversationalQueryMetaData): ConversationalQuery.MetaData = {
+    ConversationalQuery.MetaData(
       in.requestId,
       in.clientContextId,
       convert(in.status),
@@ -246,29 +240,29 @@ private[scala] object CoreCommonConverters {
     )
   }
 
-  def convert(in: CoreTokenUsage): TokenUsage = {
-    TokenUsage(
+  def convert(in: CoreTokenUsage): ConversationalQuery.TokenUsage = {
+    ConversationalQuery.TokenUsage(
       Option(in.promptTokens).map(_.intValue),
       Option(in.completionTokens).map(_.intValue),
       Option(in.totalTokens).map(_.intValue)
     )
   }
 
-  def convert(in: ModelCredential): CoreModelCredential = {
+  def convert(in: ConversationalQuery.ModelCredential): CoreModelCredential = {
     in match {
-      case ModelCredential.Capella(email, password, organizationId) =>
+      case ConversationalQuery.ModelCredential.Capella(email, password, organizationId) =>
         new CoreModelCredential.Capella(email, password, organizationId)
-      case ModelCredential.CredentialStore(credentialName) =>
+      case ConversationalQuery.ModelCredential.CredentialStore(credentialName) =>
         new CoreModelCredential.CredentialStore(credentialName)
-      case ModelCredential.ApiKey(key) => new CoreModelCredential.ApiKey(key)
+      case ConversationalQuery.ModelCredential.ApiKey(key) => new CoreModelCredential.ApiKey(key)
     }
   }
 
-  def convert(in: ConversationalQueryOutput): CoreConversationalQueryOutput = {
+  def convert(in: ConversationalQuery.Output): CoreConversationalQueryOutput = {
     in match {
-      case ConversationalQueryOutput.Sqlpp    => CoreConversationalQueryOutput.SQLPP
-      case ConversationalQueryOutput.FtsSqlpp => CoreConversationalQueryOutput.FTS_SQLPP
-      case ConversationalQueryOutput.JsUdf    => CoreConversationalQueryOutput.JS_UDF
+      case ConversationalQuery.Output.Sqlpp    => CoreConversationalQueryOutput.SQLPP
+      case ConversationalQuery.Output.FtsSqlpp => CoreConversationalQueryOutput.FTS_SQLPP
+      case ConversationalQuery.Output.JsUdf    => CoreConversationalQueryOutput.JS_UDF
     }
   }
 

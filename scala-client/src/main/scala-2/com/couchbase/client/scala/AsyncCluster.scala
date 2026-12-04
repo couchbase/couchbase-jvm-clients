@@ -49,7 +49,10 @@ import com.couchbase.client.scala.manager.query.AsyncQueryIndexManager
 import com.couchbase.client.scala.manager.search.AsyncSearchIndexManager
 import com.couchbase.client.scala.manager.user.AsyncUserManager
 import com.couchbase.client.scala.query.{QueryOptions, QueryParameters, QueryResult}
-import com.couchbase.client.scala.query.conversational.AsyncConversationalQuery
+import com.couchbase.client.scala.query.conversational.{
+  AsyncConversationalQuery,
+  ConversationalQuery
+}
 import com.couchbase.client.scala.search.SearchOptions
 import com.couchbase.client.scala.search.queries.SearchQuery
 import com.couchbase.client.scala.search.result.SearchResult
@@ -437,9 +440,16 @@ class AsyncCluster(
   private lazy val conversationalQueryInstance: AsyncConversationalQuery =
     new AsyncConversationalQuery(conversationalQueryOps)
 
+  /** Provides conversational query: natural-language prompts that the query service turns into statements.
+    *
+    * Throws `FeatureNotAvailableException` if connected with `couchbase2://`, which does not support it.
+    */
   @Stability.Volatile
   @SinceCouchbase("8.5")
-  def conversationalQuery(): AsyncConversationalQuery = conversationalQueryInstance
+  def conversationalQuery(): AsyncConversationalQuery = {
+    ConversationalQuery.requireSupported(conversationalQueryOps)
+    conversationalQueryInstance
+  }
 }
 
 /** Functions to allow creating an `AsyncCluster`, which represents a connection to a Couchbase cluster.
