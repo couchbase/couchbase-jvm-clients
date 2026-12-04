@@ -29,25 +29,39 @@ import com.couchbase.client.core.api.query.CoreConversationalQueryMetaData;
 import com.couchbase.client.core.api.query.CoreConversationalQueryOps;
 import com.couchbase.client.core.api.query.CoreConversationalQueryOptions;
 import com.couchbase.client.core.api.query.CoreConversationalQueryResult;
+import com.couchbase.client.core.api.query.CoreModelCredential;
+import com.couchbase.client.core.api.query.CoreModelOptions;
 import com.couchbase.client.core.api.query.CorePauseOptions;
 import com.couchbase.client.core.api.query.CoreTokenUsage;
 import com.couchbase.client.core.classic.query.ClassicCoreQueryMetaData;
+import com.couchbase.client.core.classic.query.conversational.ConversationalQueryErrors.ChatOperation;
 import com.couchbase.client.core.cnc.TracingIdentifiers;
+import com.couchbase.client.core.config.ClusterConfig;
 import com.couchbase.client.core.deps.com.fasterxml.jackson.databind.JsonNode;
 import com.couchbase.client.core.deps.com.fasterxml.jackson.databind.node.ObjectNode;
 import com.couchbase.client.core.endpoint.http.CoreCommonOptions;
 import com.couchbase.client.core.error.CouchbaseException;
 import com.couchbase.client.core.error.InvalidArgumentException;
+import com.couchbase.client.core.error.RequestCanceledException;
+import com.couchbase.client.core.error.UnambiguousTimeoutException;
+import com.couchbase.client.core.error.context.QueryErrorContext;
 import com.couchbase.client.core.json.Mapper;
+import com.couchbase.client.core.msg.CancellationReason;
 import com.couchbase.client.core.msg.query.ConversationalQueryRequest;
 import com.couchbase.client.core.msg.query.ConversationalQueryTrailer;
 import com.couchbase.client.core.msg.query.QueryChunkHeader;
 import com.couchbase.client.core.msg.query.QueryChunkRow;
 import com.couchbase.client.core.msg.query.QueryChunkTrailer;
 import com.couchbase.client.core.msg.query.QueryResponse;
+import com.couchbase.client.core.retry.RetryOrchestrator;
+import com.couchbase.client.core.topology.ClusterTopology;
+import com.couchbase.client.core.topology.ClusterTopologyWithBucket;
 import com.couchbase.client.core.topology.HostAndServicePorts;
+import com.couchbase.client.core.util.Deadline;
 import com.couchbase.client.core.util.Golang;
+import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 
 import java.time.Duration;
 import java.util.List;
@@ -91,8 +105,9 @@ public class ClassicCoreConversationalQueryOps implements CoreConversationalQuer
 
       ObjectNode body = ConversationalQueryEncoding.queryBody(prompt, keyspaces, options);
       return execute(request(core, body, timeout(core, options.commonOptions()), options.commonOptions(),
-          TracingIdentifiers.SPAN_REQUEST_CONVERSATIONAL_QUERY, true, null, null));
-    }).flatMap(ClassicCoreConversationalQueryOps::conversationalQueryResult));
+          TracingIdentifiers.SPAN_REQUEST_CONVERSATIONAL_QUERY, true, null, null, null));
+    }).flatMap(ClassicCoreConversationalQueryOps::conversationalQueryResult)
+        .onErrorMap(err -> ConversationalQueryErrors.remap(err, null, true)));
   }
 
   @Override
@@ -107,22 +122,28 @@ public class ClassicCoreConversationalQueryOps implements CoreConversationalQuer
       ConversationalQueryEncoding.validateModelInputs(options.model(), options.credential());
 
       Duration timeout = timeout(core, options.commonOptions());
+      Deadline deadline = Deadline.of(timeout);
       String statement = ConversationalQueryEncoding.beginChatStatement(keyspaces, options.useKnowledge(), options.inactivityTimeout());
 
       return core.waitForClusterTopology(timeout)
-          .map(ConversationalQueryRouting::selectChatNode)
-          .flatMap(node -> execute(request(core, ConversationalQueryEncoding.statementBody(statement), timeout,
-                  options.commonOptions(), TracingIdentifiers.SPAN_REQUEST_CONVERSATIONAL_QUERY_BEGIN_CHAT, false, null, node.id()))
-              .flatMap(response -> response.rows().then(response.trailer()))
-              .map(trailer -> {
-                ConversationalQueryTrailer conversational = trailer.conversational();
-                String chatId = conversational == null ? null : conversational.chatId();
-                if (chatId == null) {
-                  throw new CouchbaseException("The query service did not return a chat id from BEGIN CHAT");
-                }
-                return new CoreBeginChatResult(chatId, requireNonNull(node.uuid()));
-              }));
-    }));
+          .flatMap(initialTopology -> routed(initialTopology, deadline, topology -> {
+            HostAndServicePorts node = ConversationalQueryRouting.selectChatNode(topology);
+            String nodeUuid = requireNonNull(node.uuid());
+
+            return execute(request(core, ConversationalQueryEncoding.statementBody(statement), remaining(deadline),
+                options.commonOptions(), TracingIdentifiers.SPAN_REQUEST_CONVERSATIONAL_QUERY_BEGIN_CHAT, false, null,
+                node.id(), () -> checkTarget(nodeUuid)))
+                .flatMap(response -> response.rows().then(response.trailer()))
+                .map(trailer -> {
+                  ConversationalQueryTrailer conversational = trailer.conversational();
+                  String chatId = conversational == null ? null : conversational.chatId();
+                  if (chatId == null) {
+                    throw new CouchbaseException("The query service did not return a chat id from BEGIN CHAT");
+                  }
+                  return new CoreBeginChatResult(chatId, nodeUuid);
+                });
+          }));
+    }).onErrorMap(err -> ConversationalQueryErrors.remap(err, null, false)));
   }
 
   @Override
@@ -154,9 +175,11 @@ public class ClassicCoreConversationalQueryOps implements CoreConversationalQuer
       checkChat(chat);
       notNull(options, "Options");
       Duration timeout = timeout(core, options);
+      Deadline deadline = Deadline.of(timeout);
 
       return core.waitForClusterTopology(timeout)
-          .flatMap(topology -> {
+          .flatMap(initialTopology -> routed(initialTopology, deadline, topology -> {
+            // Per the RFC: the retained owner if it is resolvable, else a newly selected node.
             String retained = chat.owner();
             HostAndServicePorts node = ConversationalQueryRouting.resolveOwnerOrSelectChatNode(topology, retained);
             String nodeUuid = requireNonNull(node.uuid());
@@ -164,14 +187,27 @@ public class ClassicCoreConversationalQueryOps implements CoreConversationalQuer
 
             ConversationalQueryRequest request = request(core,
                 ConversationalQueryEncoding.statementBody(ConversationalQueryEncoding.RESUME_CHAT_STATEMENT),
-                timeout, options, TracingIdentifiers.SPAN_REQUEST_CONVERSATIONAL_QUERY_RESUME, false, chat.chatId(), node.id());
+                remaining(deadline), options, TracingIdentifiers.SPAN_REQUEST_CONVERSATIONAL_QUERY_RESUME, false,
+                chat.chatId(), node.id(), () -> checkTarget(nodeUuid));
 
             return execute(request)
                 .flatMap(ClassicCoreConversationalQueryOps::conversationalMetaData)
                 // The owner must be recorded before the RESUME completes.
-                .doOnNext(ignored -> chat.owner(nodeUuid));
-          });
-    }));
+                .doOnNext(ignored -> chat.owner(nodeUuid))
+                .doOnError(err -> {
+                  if (!isTargetGone(err)) {
+                    updateOwnerAfterFailedResume(chat, err, request.context().lastDispatchedTo() != null, nodeUuid, toRetainedOwner);
+                  }
+                })
+                // Neither of the above runs if the caller cancels, for example when a Kotlin coroutine is cancelled.
+                // This runs at most once, and only if no result or error came first.
+                .doFinally(signal -> {
+                  if (signal == SignalType.CANCEL) {
+                    updateOwnerAfterCancelledResume(chat, nodeUuid);
+                  }
+                });
+          }));
+    }).onErrorMap(err -> ConversationalQueryErrors.remap(err, null, false)));
   }
 
   @Override
@@ -194,14 +230,163 @@ public class ClassicCoreConversationalQueryOps implements CoreConversationalQuer
     checkChat(chat);
     notNull(common, "Options");
     Duration timeout = timeout(core, common);
+    Deadline deadline = Deadline.of(timeout);
+    // The owner only changes on PAUSE and RESUME, which the application must not run concurrently with this.
+    String owner = chat.owner();
+    ChatOperation chatOperation = new ChatOperation(chat.chatId(), owner, operation);
 
     return core.waitForClusterTopology(timeout)
-        .flatMap(topology -> {
-          String owner = chat.owner();
-          HostAndServicePorts node = ConversationalQueryRouting.resolveOwner(topology, chat.chatId(), owner, operation);
-          return execute(request(core, body, timeout, common, spanName, false, chat.chatId(), node.id()))
+        .flatMap(initialTopology -> routed(initialTopology, deadline, topology -> {
+          // Fails with ConversationalChatCurrentlyUnavailableException if the owner is not resolvable.
+          HostAndServicePorts node = ConversationalQueryRouting.resolveOwner(topology, owner, chatOperation);
+          return execute(request(core, body, remaining(deadline), common, spanName, false, chat.chatId(), node.id(),
+              () -> checkTarget(requireNonNull(node.uuid()))))
               .flatMap(handler);
+        }))
+        .onErrorMap(err -> ConversationalQueryErrors.remap(err, chatOperation, false));
+  }
+
+  /**
+   * Checks model inputs the same way BEGIN does.
+   * The RFC requires this before attachChat returns a chat, which is a local operation.
+   *
+   * @throws InvalidArgumentException if the inputs are invalid.
+   */
+  public static void validateModelInputs(
+    @Nullable CoreModelOptions model,
+    @Nullable CoreModelCredential credential
+  ) {
+    ConversationalQueryEncoding.validateModelInputs(model, credential);
+  }
+
+  /**
+   * Requests for chat operations are sent to a specific node, and cannot be rerouted once created.
+   * The RFC requires resolving the node again before each dispatch attempt, so if the node can no longer be used,
+   * this makes a new attempt that resolves the node again from the current cluster topology.
+   * That is safe, as the request was either not sent, or the retry strategy had decided it could be sent again.
+   *
+   * @param attempt resolves the node from the topology, and sends the request to it.
+   * Its request must check its target with {@link #checkTarget}.
+   */
+  private <T> Mono<T> routed(ClusterTopology topology,
+                             Deadline deadline,
+                             Function<ClusterTopology, Mono<T>> attempt) {
+    return routed(topology, deadline, attempt, 0);
+  }
+
+  private <T> Mono<T> routed(ClusterTopology topology,
+                             Deadline deadline,
+                             Function<ClusterTopology, Mono<T>> attempt,
+                             int retries) {
+    return Mono.defer(() -> attempt.apply(topology))
+        .onErrorResume(ClassicCoreConversationalQueryOps::isTargetGone, err -> {
+          // Backs off, as the topology and the nodes the SDK can dispatch to may briefly disagree.
+          Duration backoff = RetryOrchestrator.controlledBackoff(retries);
+          Duration remaining = deadline.remaining().orElse(Duration.ZERO);
+          if (remaining.compareTo(backoff) <= 0) {
+            return Mono.error(new UnambiguousTimeoutException("Timed out while selecting a query node for the conversational query chat", null));
+          }
+          return Mono.delay(backoff, core.context().environment().scheduler())
+              .then(Mono.defer(() -> {
+                ClusterTopology current = currentTopology();
+                return routed(current == null ? topology : current, deadline, attempt, retries + 1);
+              }));
         });
+  }
+
+  /**
+   * Checked before each retry of a request sent to a specific node.
+   * Returns null if the node can still be used, else the exception to fail the request with.
+   */
+  private @Nullable RuntimeException checkTarget(String nodeUuid) {
+    ClusterTopology topology = currentTopology();
+    if (topology == null) {
+      return null;
+    }
+    try {
+      return ConversationalQueryRouting.isChatNode(topology, nodeUuid) ? null : new TargetGoneException();
+    } catch (RuntimeException e) {
+      // For example, the cluster no longer supports chats.
+      return e;
+    }
+  }
+
+  /**
+   * Whether the request's target node can no longer be used, and the request was not sent or can safely be sent again.
+   */
+  private static boolean isTargetGone(Throwable err) {
+    return err instanceof TargetGoneException
+        || (err instanceof RequestCanceledException
+        && ((RequestCanceledException) err).reason() == CancellationReason.TARGET_NODE_REMOVED);
+  }
+
+  /**
+   * Internal signal that a request's target node can no longer be used. Never seen by the user.
+   */
+  private static class TargetGoneException extends RuntimeException {
+    TargetGoneException() {
+      super("The query node this request was sent to can no longer be used", null, false, false);
+    }
+  }
+
+  private static Duration remaining(Deadline deadline) {
+    return deadline.remaining()
+        .orElseThrow(() -> new UnambiguousTimeoutException("Timed out while selecting a query node for the conversational query chat", null));
+  }
+
+  private @Nullable ClusterTopology currentTopology() {
+    ClusterConfig config = core.clusterConfig();
+    ClusterTopology global = config.globalTopology();
+    if (global != null) {
+      return global;
+    }
+    for (ClusterTopologyWithBucket topology : config.bucketTopologies()) {
+      return topology;
+    }
+    return null;
+  }
+
+  /**
+   * Applies the RFC's routing rules for a RESUME the caller cancelled after it was given to the core.
+   * <p>
+   * The request may have been dispatched, and its outcome is unknown, so the owner becomes the node it was sent to.
+   * This does not check whether the request was actually dispatched, as that would race with the cancellation.
+   * Moving the owner when the request was not sent is harmless: the node was either already the owner, or was
+   * selected because there was no resolvable owner, and then later chat operations fail with
+   * {@link com.couchbase.client.core.error.ConversationalChatCurrentlyUnavailableException} either way.
+   */
+  static void updateOwnerAfterCancelledResume(
+    CoreChatState chat,
+    String nodeUuid
+  ) {
+    chat.owner(nodeUuid);
+  }
+
+  /**
+   * Applies the RFC's routing rules for a RESUME that did not succeed.
+   *
+   * @param mayHaveBeenDispatched whether the request may have been sent to the node.
+   */
+  static void updateOwnerAfterFailedResume(
+    CoreChatState chat,
+    Throwable err,
+    boolean mayHaveBeenDispatched,
+    String nodeUuid,
+    boolean toRetainedOwner
+  ) {
+    QueryErrorContext serverError = ConversationalQueryErrors.serverErrorContext(err);
+    if (serverError != null) {
+      // The query service returned a complete response.  The first top-level error determines the handling.
+      int code = serverError.errors().get(0).code();
+      if (code == ConversationalQueryErrors.CHAT_ALREADY_LIVE) {
+        chat.owner(nodeUuid);
+      } else if (code == ConversationalQueryErrors.CHAT_RESUME_FAILED && toRetainedOwner) {
+        chat.owner(null);
+      }
+    } else if (mayHaveBeenDispatched) {
+      // The request may have been dispatched, and its outcome is unknown.
+      chat.owner(nodeUuid);
+    }
   }
 
   private static void checkChat(CoreChatState chat) {
@@ -212,7 +397,7 @@ public class ClassicCoreConversationalQueryOps implements CoreConversationalQuer
   }
 
   private static <T> CoreAsyncResponse<T> toResponse(Mono<T> mono) {
-    return new CoreAsyncResponse<>(mono.onErrorMap(ConversationalQueryErrors::remap).toFuture(), () -> {});
+    return new CoreAsyncResponse<>(mono.toFuture(), () -> {});
   }
 
   private Mono<QueryResponse> execute(ConversationalQueryRequest request) {

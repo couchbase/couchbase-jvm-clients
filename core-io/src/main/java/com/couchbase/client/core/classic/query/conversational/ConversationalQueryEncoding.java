@@ -37,14 +37,12 @@ import com.couchbase.client.core.error.InvalidArgumentException;
 import com.couchbase.client.core.json.Mapper;
 import com.couchbase.client.core.manager.CoreCollectionQueryIndexManager;
 import com.couchbase.client.core.transaction.config.CoreSingleQueryTransactionOptions;
-import com.couchbase.client.core.util.CbStrings;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Locale;
 
 @Stability.Internal
 class ConversationalQueryEncoding {
@@ -70,7 +68,7 @@ class ConversationalQueryEncoding {
     if (useKnowledge != null) {
       with.put("knowledge", useKnowledge);
     }
-    if (!CbStrings.isNullOrEmpty(hint)) {
+    if (hint != null) {
       with.put("hint", hint);
     }
     if (execute != null) {
@@ -83,7 +81,7 @@ class ConversationalQueryEncoding {
   }
 
   /**
-   * BEGIN CHAT WITH {"keyspaces":["`travel-sample`.`inventory`.`hotel`"],"knowledge":false,"timeout":600}
+   * BEGIN CHAT WITH {"keyspaces":["`travel-sample`.`inventory`.`hotel`"],"knowledge":true,"timeout":3600}
    */
   static String beginChatStatement(List<CoreKeyspace> keyspaces,
                                    @Nullable Boolean useKnowledge,
@@ -91,8 +89,9 @@ class ConversationalQueryEncoding {
     ObjectNode with = Mapper.createObjectNode();
     ArrayNode array = with.putArray("keyspaces");
     keyspaces.forEach(ks -> array.add(keyspacePath(ks)));
-    // The RFC requires always sending knowledge on BEGIN, defaulting to false.
-    with.put("knowledge", Boolean.TRUE.equals(useKnowledge));
+    if (useKnowledge != null) {
+      with.put("knowledge", useKnowledge);
+    }
     if (inactivityTimeout != null) {
       // Whole seconds, rounded up per the RFC, so a sub-second timeout is not sent as 0.
       with.put("timeout", inactivityTimeout.getSeconds() + (inactivityTimeout.getNano() > 0 ? 1 : 0));
@@ -112,23 +111,27 @@ class ConversationalQueryEncoding {
     return "PAUSE CHAT WITH " + with;
   }
 
+  /**
+   * For the chat lifecycle statements, which do not take the ordinary query options.
+   * Metrics are disabled, as for any query request that does not ask for them.
+   */
   static ObjectNode statementBody(String statement) {
-    return Mapper.createObjectNode().put("statement", statement);
+    return Mapper.createObjectNode()
+        .put("statement", statement)
+        .put("metrics", false);
   }
 
   static ObjectNode queryBody(String prompt, List<CoreKeyspace> keyspaces, CoreConversationalQueryOptions options) {
-    validateRawParameters(options.raw());
-    ObjectNode body = ClassicCoreQueryOps.convertOptions(asQueryOptions(options));
-    // The RFC requires always sending knowledge on a one-shot query, defaulting to false.
-    body.put("statement", usingAiStatement(prompt, keyspaces, Boolean.TRUE.equals(options.useKnowledge()),
+    // The RFC requires sending a one-shot query as readonly.
+    ObjectNode body = ClassicCoreQueryOps.convertOptions(asQueryOptions(options, true));
+    body.put("statement", usingAiStatement(prompt, keyspaces, options.useKnowledge(),
         options.hint(), options.execute(), options.output()));
     applyModelInputs(body, options.model(), options.credential());
     return body;
   }
 
   static ObjectNode askBody(String prompt, CoreAskOptions options) {
-    validateRawParameters(options.raw());
-    ObjectNode body = ClassicCoreQueryOps.convertOptions(asQueryOptions(options));
+    ObjectNode body = ClassicCoreQueryOps.convertOptions(asQueryOptions(options, false));
     body.put("statement", usingAiStatement(prompt, null, null, options.hint(), options.execute(), options.output()));
     applyModelInputs(body, options.model(), options.credential());
     return body;
@@ -155,7 +158,7 @@ class ConversationalQueryEncoding {
    * Allows reusing {@link ClassicCoreQueryOps#convertOptions}, so the ordinary query options retain their existing
    * wire mappings.
    */
-  static CoreQueryOptions asQueryOptions(CoreAskOptions opts) {
+  static CoreQueryOptions asQueryOptions(CoreAskOptions opts, boolean readonly) {
     return new CoreQueryOptions() {
       @Override
       public boolean adhoc() {
@@ -214,7 +217,7 @@ class ConversationalQueryEncoding {
 
       @Override
       public boolean readonly() {
-        return false;
+        return readonly;
       }
 
       @Override
@@ -259,26 +262,12 @@ class ConversationalQueryEncoding {
     };
   }
 
-  static void validateRawParameters(@Nullable JsonNode raw) {
-    if (raw == null) {
-      return;
-    }
-    for (Iterator<String> it = raw.fieldNames(); it.hasNext(); ) {
-      String name = it.next();
-      if (name.toLowerCase(Locale.ROOT).startsWith("natural")) {
-        // Required by RFC
-        throw InvalidArgumentException.fromMessage("Raw parameters cannot begin with 'natural', as these are reserved for conversational query: " + name);
-      }
-    }
-  }
-
   static void validateModelInputs(@Nullable CoreModelOptions model, @Nullable CoreModelCredential credential) {
     // RFC requires rejecting these params if they are sent in raw.
     if (model != null && model.raw() != null) {
       for (Iterator<String> it = model.raw().fieldNames(); it.hasNext(); ) {
         String name = it.next();
-        String lower = name.toLowerCase(Locale.ROOT);
-        if (lower.equals("cred_id") || lower.equals("api_key")) {
+        if (name.equals("cred_id") || name.equals("api_key")) {
           // Required by RFC
           throw InvalidArgumentException.fromMessage("Model credentials must be provided with a model credential, not in raw model options: " + name);
         }
