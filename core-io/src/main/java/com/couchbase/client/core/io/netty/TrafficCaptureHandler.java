@@ -19,6 +19,9 @@ package com.couchbase.client.core.io.netty;
 import com.couchbase.client.core.cnc.EventBus;
 import com.couchbase.client.core.cnc.events.io.ReadTrafficCapturedEvent;
 import com.couchbase.client.core.cnc.events.io.WriteTrafficCapturedEvent;
+import com.couchbase.client.core.deps.com.fasterxml.jackson.core.JsonFactory;
+import com.couchbase.client.core.deps.com.fasterxml.jackson.core.JsonParser;
+import com.couchbase.client.core.deps.com.fasterxml.jackson.core.JsonToken;
 import com.couchbase.client.core.deps.io.netty.buffer.ByteBuf;
 import com.couchbase.client.core.deps.io.netty.buffer.ByteBufUtil;
 import com.couchbase.client.core.deps.io.netty.buffer.Unpooled;
@@ -32,14 +35,22 @@ import com.couchbase.client.core.json.Mapper;
 import com.couchbase.client.core.service.ServiceType;
 import com.couchbase.client.core.util.UnsignedLEB128;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static com.couchbase.client.core.logging.RedactableArgument.redactUser;
+import static com.couchbase.client.core.util.CbCollections.listOf;
+import static com.couchbase.client.core.util.CbCollections.transform;
+import static java.util.stream.Collectors.toSet;
 
 /**
  * Similar to the netty LoggingHandler, but it dumps the traffic into the event bus for later
@@ -48,7 +59,7 @@ import static com.couchbase.client.core.logging.RedactableArgument.redactUser;
  * Credentials are masked: the bodies of KV SASL packets are never dumped (not even their length).
  * In outbound HTTP requests, the values of the {@code Authorization} and {@code Content-Length}
  * headers and the values of known secret fields in form-encoded and JSON request bodies are
- * replaced with a placeholder.
+ * replaced with a placeholder. This includes Conversational Query model credentials and options.
  * Document keys and KV hex dumps are tagged as user data for log redaction.
  *
  * @since 2.0.0
@@ -74,9 +85,14 @@ public class TrafficCaptureHandler extends ChannelDuplexHandler {
 
   /**
    * Names of request body fields whose values are secrets. Covers user management (password),
-   * analytics links (S3, Azure, GCS, remote Couchbase), and eventing URL bindings.
+   * analytics links (S3, Azure, GCS, remote Couchbase), eventing URL bindings,
+   * and Conversational Query model credentials and options (RFC 86).
+   * <p>
+   * In a JSON body, the entire value of a matching field is masked, whatever its type.
+   * The value of {@code natural_config} is an object that may hold an API key
+   * and arbitrary user-supplied model options.
    */
-  private static final String SECRET_FIELD_NAMES = String.join("|",
+  private static final List<String> SECRET_FIELD_NAMES = listOf(
     "password",
     "clientKey",
     "clientSecret",
@@ -87,7 +103,28 @@ public class TrafficCaptureHandler extends ChannelDuplexHandler {
     "sharedAccessSignature",
     "connectionString",
     "jsonCredentials",
-    "bearer_key"
+    "bearer_key",
+    "natural_cred", // Conversational Query: Capella email:password
+    "natural_config" // Conversational Query: direct-provider model config (API key, raw options)
+  );
+
+  /**
+   * Lowercase secret field names, for case-insensitive matching of JSON field names.
+   */
+  private static final Set<String> SECRET_JSON_FIELD_NAMES = SECRET_FIELD_NAMES.stream()
+    .map(it -> it.toLowerCase(Locale.ROOT))
+    .collect(toSet());
+
+  /**
+   * Matches a quoted secret field name anywhere in a JSON body, case-insensitively.
+   * A cheap pre-check, so bodies without any secret field names are not parsed.
+   * <p>
+   * This misses a field name containing JSON escape sequences (for example, a letter
+   * written as a Unicode escape), which the parser would decode and match. The SDK's own requests are written by
+   * Jackson, which doesn't escape ASCII letters.
+   */
+  private static final Pattern SECRET_JSON_FIELD_NAME = Pattern.compile(
+    "(?i)\"(?:" + String.join("|", transform(SECRET_FIELD_NAMES, Pattern::quote)) + ")\""
   );
 
   /**
@@ -95,17 +132,16 @@ public class TrafficCaptureHandler extends ChannelDuplexHandler {
    * so they can't contain a raw '&amp;' or line break.
    */
   private static final Pattern SECRET_FORM_FIELD = Pattern.compile(
-    "(?im)(^|&)(" + SECRET_FIELD_NAMES + ")=[^&\\r\\n]*"
+    "(?im)(^|&)(" + String.join("|", transform(SECRET_FIELD_NAMES, Pattern::quote)) + ")=[^&\\r\\n]*"
   );
 
-  /**
-   * Matches a secret field with a string value in a JSON body.
-   */
-  private static final Pattern SECRET_JSON_FIELD = Pattern.compile(
-    "(?i)(\"(?:" + SECRET_FIELD_NAMES + ")\"\\s*:\\s*)\"(?:[^\"\\\\]|\\\\.)*\""
-  );
+  private static final String HEADER_TERMINATOR = "\r\n\r\n";
 
   private static final String MASKED = "<masked>";
+
+  private static final String MASKED_JSON_VALUE = "\"" + MASKED + "\"";
+
+  private static final JsonFactory jsonFactory = new JsonFactory();
 
   private enum Direction {
     INBOUND,
@@ -167,22 +203,117 @@ public class TrafficCaptureHandler extends ChannelDuplexHandler {
    * The SDK only sends full HTTP requests. Netty's HTTP encoder writes the request line and
    * all headers into a single buffer, and writes the body either into that same buffer or
    * into one separate buffer. So neither the headers nor the body are split across buffers.
+   * A buffer that contains no header terminator is treated as a body.
    * The original buffer is not modified.
    */
   static String httpRequestToString(final ByteBuf msg) {
     // ISO-8859-1 maps each byte to exactly one char, so the masked string converts back
     // to the original bytes everywhere except where something was masked.
+    // It also means string indexes are byte offsets.
     String original = msg.toString(StandardCharsets.ISO_8859_1);
 
-    String masked = replaceAll(AUTHORIZATION_HEADER, original, "$1" + MASKED);
-    masked = replaceAll(CONTENT_LENGTH_HEADER, masked, "$1" + MASKED);
-    masked = replaceAll(SECRET_FORM_FIELD, masked, "$1$2=" + MASKED);
-    masked = replaceAll(SECRET_JSON_FIELD, masked, "$1\"" + MASKED + "\"");
+    int headerTerminatorIndex = original.indexOf(HEADER_TERMINATOR);
+    int bodyStart = headerTerminatorIndex == -1 ? 0 : headerTerminatorIndex + HEADER_TERMINATOR.length();
+    String headers = original.substring(0, bodyStart);
+    String body = original.substring(bodyStart);
 
-    if (masked == original) {
+    String maskedHeaders = replaceAll(AUTHORIZATION_HEADER, headers, "$1" + MASKED);
+    maskedHeaders = replaceAll(CONTENT_LENGTH_HEADER, maskedHeaders, "$1" + MASKED);
+
+    String maskedBody = isJson(body)
+      ? maskJsonBody(body)
+      : replaceAll(SECRET_FORM_FIELD, body, "$1$2=" + MASKED);
+
+    if (maskedHeaders == headers && maskedBody == body) {
       return ByteBufUtil.prettyHexDump(msg);
     }
+    String masked = maskedHeaders + maskedBody;
     return ByteBufUtil.prettyHexDump(Unpooled.wrappedBuffer(masked.getBytes(StandardCharsets.ISO_8859_1)));
+  }
+
+  private static boolean isJson(final String body) {
+    for (int i = 0; i < body.length(); i++) {
+      char c = body.charAt(i);
+      if (!Character.isWhitespace(c)) {
+        return c == '{' || c == '[';
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Replaces the entire value of each secret field (matched case-insensitively at any depth)
+   * with a JSON string placeholder.
+   * <p>
+   * The body is only parsed if it contains a quoted secret field name.
+   * If it is parsed but is not valid JSON, everything from the start of the last token read
+   * (or of the secret value being skipped) to the end of the body is masked, since
+   * the unparsed part might contain secrets.
+   *
+   * @param body JSON body decoded as ISO-8859-1, so string indexes are byte offsets
+   * @return the masked body, or the same instance if nothing was masked
+   */
+  static String maskJsonBody(final String body) {
+    if (!SECRET_JSON_FIELD_NAME.matcher(body).find()) {
+      return body;
+    }
+
+    // Byte offsets of the [start, end) ranges to mask, in ascending order.
+    List<long[]> ranges = new ArrayList<>();
+    long resumeFrom = 0;
+
+    // Not UTF-8: the body was decoded as ISO-8859-1, so encoding it the same way recovers
+    // the original (UTF-8) bytes, which the parser decodes correctly. It also keeps the
+    // parser's byte offsets equal to string indexes. Re-encoding as UTF-8 would double-encode
+    // non-ASCII characters and shift every offset after them.
+    try (JsonParser parser = jsonFactory.createParser(body.getBytes(StandardCharsets.ISO_8859_1))) {
+      JsonToken token;
+      while ((token = parser.nextToken()) != null) {
+        resumeFrom = parser.currentTokenLocation().getByteOffset();
+
+        if (token == JsonToken.FIELD_NAME
+          && SECRET_JSON_FIELD_NAMES.contains(parser.currentName().toLowerCase(Locale.ROOT))) {
+
+          JsonToken valueToken = parser.nextToken();
+          if (valueToken == null) {
+            break; // truncated; the field name was the last token
+          }
+          long valueStart = parser.currentTokenLocation().getByteOffset();
+          resumeFrom = valueStart;
+
+          if (valueToken.isStructStart()) {
+            parser.skipChildren();
+          } else {
+            // Values are parsed lazily; consume the whole value so the parser's
+            // current location is just past its end.
+            parser.finishToken();
+          }
+          long valueEnd = parser.currentLocation().getByteOffset();
+          ranges.add(new long[]{valueStart, valueEnd});
+          resumeFrom = valueEnd;
+        }
+      }
+    } catch (IOException | RuntimeException e) {
+      ranges.add(new long[]{resumeFrom, body.length()});
+    }
+
+    if (ranges.isEmpty()) {
+      return body;
+    }
+
+    StringBuilder sb = new StringBuilder(body.length());
+    int pos = 0;
+    for (long[] range : ranges) {
+      int start = (int) Math.max(range[0], pos);
+      int end = (int) Math.min(range[1], body.length());
+      if (start >= end) {
+        continue;
+      }
+      sb.append(body, pos, start).append(MASKED_JSON_VALUE);
+      pos = end;
+    }
+    sb.append(body, pos, body.length());
+    return sb.toString();
   }
 
   /**

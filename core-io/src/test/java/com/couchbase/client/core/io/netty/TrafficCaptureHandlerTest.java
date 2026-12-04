@@ -177,11 +177,109 @@ class TrafficCaptureHandlerTest {
   }
 
   @Test
+  void masksConversationalQueryCapellaCredential() {
+    String body = "{\"statement\":\"USING AI WITH {} Find hotels\",\"natural_vendor\":\"openai\","
+      + "\"natural_cred\":\"bob@example.com:" + PASSWORD + "\",\"natural_orgid\":\"org-1\"}";
+    assertEquals(
+      "{\"statement\":\"USING AI WITH {} Find hotels\",\"natural_vendor\":\"openai\","
+        + "\"natural_cred\":\"<masked>\",\"natural_orgid\":\"org-1\"}",
+      decode(TrafficCaptureHandler.httpRequestToString(buf(body)))
+    );
+  }
+
+  @Test
+  void masksEntireConversationalQueryModelConfig() {
+    String config = "{\"nested\":{\"a\":[1,{\"b\":\"}]{[\\\"\"}],\"c\":\"\\\\\"},"
+      + "\"flag\":true,\"nothing\":null,\"limit\":1024,\"ratio\":-1.5e3,"
+      + "\"provider\":\"openai\",\"api_key\":\"" + PASSWORD + "\"}";
+    String request = "POST /query/service HTTP/1.1\r\n"
+      + "Content-Type: application/json\r\n"
+      + "\r\n"
+      + "{\"statement\":\"USING AI WITH {} Find hotels\",\"natural_config\" : " + config
+      + ",\"client_context_id\":\"abc\"}";
+
+    String captured = decode(TrafficCaptureHandler.httpRequestToString(buf(request)));
+    assertEquals(request.replace(config, "\"<masked>\""), captured);
+  }
+
+  @Test
+  void masksEntireValueOfAnyTypeForSecretFields() {
+    assertEquals(
+      "[{\"PASSWORD\":\"<masked>\"},{\"x\":[{\"natural_config\":\"<masked>\"}]},{\"password\":\"<masked>\",\"y\":2}]",
+      decode(TrafficCaptureHandler.httpRequestToString(buf(
+        "[{\"PASSWORD\":123},{\"x\":[{\"natural_config\":[true,false]}]},{\"password\":null,\"y\":2}]"
+      )))
+    );
+  }
+
+  @Test
+  void masksSecretFieldAtEndOfObject() {
+    assertEquals(
+      "{\"a\":1,\"natural_config\":\"<masked>\"}",
+      decode(TrafficCaptureHandler.httpRequestToString(buf("{\"a\":1,\"natural_config\":{\"api_key\":\"k\"}}")))
+    );
+    assertEquals(
+      "{\"a\":1,\"password\":\"<masked>\"}",
+      decode(TrafficCaptureHandler.httpRequestToString(buf("{\"a\":1,\"password\":42}")))
+    );
+  }
+
+  @Test
+  void doesNotMaskSecretFieldNamesInsideStringValues() {
+    String body = "{\"statement\":\"USING AI WITH {} \\\"password\\\":\\\"x\\\", \\\"natural_config\\\":{\\\"k\\\":1}\","
+      + "\"password_hint\":\"visible\",\"args\":[\"password\",\"natural_cred\"]}";
+    ByteBuf buf = buf(body);
+    assertEquals(ByteBufUtil.prettyHexDump(buf), TrafficCaptureHandler.httpRequestToString(buf));
+  }
+
+  @Test
+  void masksRestOfBodyIfJsonIsTruncatedInsideSecretValue() {
+    assertEquals(
+      "{\"a\":\"visible\",\"natural_config\":\"<masked>\"",
+      decode(TrafficCaptureHandler.httpRequestToString(buf(
+        "{\"a\":\"visible\",\"natural_config\":{\"api_key\":\"" + PASSWORD
+      )))
+    );
+    assertEquals(
+      "{\"a\":\"visible\",\"password\":\"<masked>\"",
+      decode(TrafficCaptureHandler.httpRequestToString(buf(
+        "{\"a\":\"visible\",\"password\":\"" + PASSWORD
+      )))
+    );
+  }
+
+  @Test
+  void masksRestOfBodyIfJsonIsMalformed() {
+    String captured = decode(TrafficCaptureHandler.httpRequestToString(buf(
+      "{\"a\":\"visible\",\"b\" \"natural_cred\":\"" + PASSWORD + "\"}"
+    )));
+    assertFalse(captured.contains(PASSWORD), captured);
+    // Jackson reads ahead to the colon after a field name, so the error surfaces
+    // while reading the field name, and masking starts at the token before it.
+    assertEquals("{\"a\":\"<masked>\"", captured);
+  }
+
+  @Test
+  void skipsParsingJsonWithoutSecretFieldNames() {
+    // Malformed JSON would be masked from the error onward if it were parsed,
+    // so an unchanged dump shows the parser was skipped.
+    ByteBuf buf = buf("{\"a\":\"visible\",\"b\" \"c\":\"password=x\"");
+    assertEquals(ByteBufUtil.prettyHexDump(buf), TrafficCaptureHandler.httpRequestToString(buf));
+  }
+
+  @Test
+  void preCheckMissesFieldNamesWrittenWithJsonEscapes() {
+    // Known limitation: the SDK's own requests never escape ASCII letters in field names.
+    ByteBuf buf = buf("{\"pass\\u0077ord\":\"" + PASSWORD + "\"}");
+    assertEquals(ByteBufUtil.prettyHexDump(buf), TrafficCaptureHandler.httpRequestToString(buf));
+  }
+
+  @Test
   void preservesNonAsciiBytesOutsideMaskedValues() {
-    String body = "{\"name\":\"café\",\"password\":\"" + PASSWORD + "\"}";
+    String body = "{\"name\":\"café\",\"password\":\"" + PASSWORD + "\",\"après\":\"naïve\"}";
     ByteBuf utf8 = Unpooled.copiedBuffer(body, StandardCharsets.UTF_8);
     String captured = decodeHexDump(TrafficCaptureHandler.httpRequestToString(utf8)).toString(StandardCharsets.UTF_8);
-    assertEquals("{\"name\":\"café\",\"password\":\"<masked>\"}", captured);
+    assertEquals("{\"name\":\"café\",\"password\":\"<masked>\",\"après\":\"naïve\"}", captured);
   }
 
   @Test
