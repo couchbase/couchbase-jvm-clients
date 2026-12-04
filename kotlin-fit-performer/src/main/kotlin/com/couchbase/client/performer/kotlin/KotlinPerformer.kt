@@ -71,6 +71,7 @@ class KotlinPerformer : CorePerformer() {
             .addSdkImplementationCaps(Caps.SDK_USER_MANAGER_ROLE_WILDCARDS_NOT_RESET)
             .addSdkImplementationCaps(Caps.SDK_TRACKS_BUCKET_INCARNATION)
             .addSdkImplementationCaps(Caps.SDK_SUBDOC_INCREASED_MAX_PATHS)
+            .addSdkImplementationCaps(Caps.SDK_CONVERSATIONAL_QUERY)
             .addPerformerCaps(PerformerCaps.CLUSTER_CONFIG_CERT)
             .addPerformerCaps(PerformerCaps.CLUSTER_CONFIG_INSECURE)
     }
@@ -100,10 +101,7 @@ class KotlinPerformer : CorePerformer() {
         responseObserver: StreamObserver<ClusterConnectionCloseResponse>,
     ) {
         try {
-            runBlocking {
-                clusterConnections[request.clusterConnectionId]!!.cluster.disconnect()
-            }
-            clusterConnections.remove(request.clusterConnectionId)
+            clusterConnections.remove(request.clusterConnectionId)!!.close()
             responseObserver.onNext(
                 ClusterConnectionCloseResponse.newBuilder()
                     .setClusterConnectionCount(clusterConnections.size)
@@ -119,8 +117,15 @@ class KotlinPerformer : CorePerformer() {
         request: DisconnectConnectionsRequest,
         responseObserver: StreamObserver<DisconnectConnectionsResponse>,
     ) {
-        clusterConnections.values.forEach { runBlocking { it.cluster.disconnect() } }
-        clusterConnections.clear()
+        // Closes every connection, even if closing one fails.
+        clusterConnections.keys.toList().forEach { id ->
+            val connection = clusterConnections.remove(id) ?: return@forEach
+            try {
+                connection.close()
+            } catch (err: Exception) {
+                logger.warn("Failed to close cluster connection {}", id, err)
+            }
+        }
         responseObserver.onNext(DisconnectConnectionsResponse.newBuilder().build())
         responseObserver.onCompleted()
     }

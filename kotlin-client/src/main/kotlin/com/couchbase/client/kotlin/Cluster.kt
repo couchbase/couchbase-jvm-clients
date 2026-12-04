@@ -29,7 +29,9 @@ import com.couchbase.client.core.env.CertificateAuthenticator
 import com.couchbase.client.core.env.ConnectionStringPropertyLoader
 import com.couchbase.client.core.env.JwtAuthenticator
 import com.couchbase.client.core.env.PasswordAuthenticator
+import com.couchbase.client.core.error.FeatureNotAvailableException
 import com.couchbase.client.core.error.UnambiguousTimeoutException
+import com.couchbase.client.core.protostellar.query.ProtostellarCoreConversationalQueryOps
 import com.couchbase.client.core.service.ServiceType
 import com.couchbase.client.core.util.ConnectionString
 import com.couchbase.client.core.util.ConnectionStringUtil.checkConnectionString
@@ -59,6 +61,7 @@ import com.couchbase.client.kotlin.query.QueryProfile
 import com.couchbase.client.kotlin.query.QueryResult
 import com.couchbase.client.kotlin.query.QueryRow
 import com.couchbase.client.kotlin.query.QueryScanConsistency
+import com.couchbase.client.kotlin.query.conversational.ConversationalQuery
 import com.couchbase.client.kotlin.query.internal.QueryExecutor
 import com.couchbase.client.kotlin.search.Direction.DESCENDING
 import com.couchbase.client.kotlin.search.Highlight
@@ -222,6 +225,23 @@ public class Cluster internal constructor(
     @VolatileCouchbaseApi
     public val transactions: Transactions
         get() = Transactions(core)
+
+    /**
+     * Conversational query: natural-language prompts that the query service
+     * turns into statements, and can execute.
+     *
+     * @throws FeatureNotAvailableException if connected with `couchbase2://`, which does not support it.
+     */
+    @VolatileCouchbaseApi
+    @get:SinceCouchbase("8.5")
+    public val conversationalQuery: ConversationalQuery
+        get() {
+            val ops = couchbaseOps.conversationalQueryOps()
+            if (ops is ProtostellarCoreConversationalQueryOps) {
+                throw FeatureNotAvailableException("Conversational query cannot be used together with couchbase2://")
+            }
+            return ConversationalQuery(ops, env.jsonSerializer)
+        }
 
     /**
      * A manager for administering buckets (create, update, drop, flush, list, etc.)
