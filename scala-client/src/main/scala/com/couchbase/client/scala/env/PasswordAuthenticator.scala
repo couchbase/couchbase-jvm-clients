@@ -22,4 +22,6 @@ case class PasswordAuthenticator(username: String, password: String) extends Aut
   private val inner = com.couchbase.client.core.env.PasswordAuthenticator.create(username, password)
 
   override protected def wrapped(): Authenticator = inner
+
+  override def toString: String = s"PasswordAuthenticator($username, <redacted>)"
 }
