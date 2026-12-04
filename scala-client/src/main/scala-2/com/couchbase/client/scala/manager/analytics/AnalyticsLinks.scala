@@ -118,6 +118,9 @@ object AnalyticsLink {
     }
 
     override def dataverseName: String = dataverse
+
+    override def toString: String =
+      s"S3ExternalAnalyticsLink($dataverse, $name, $accessKeyID, <redacted>, <redacted>, $region, $serviceEndpoint)"
   }
 
   private[scala] object S3ExternalAnalyticsLink {
@@ -168,6 +171,8 @@ case class UsernameAndPassword(username: String, password: String) {
   private[scala] def toMap: Try[Map[String, String]] = {
     Success(Map("username" -> username, "password" -> password))
   }
+
+  override def toString: String = s"UsernameAndPassword($username, <redacted>)"
 }
 
 object UsernameAndPassword {
@@ -178,6 +183,8 @@ case class AnalyticsClientCertificate(clientCertificate: String, clientKey: Stri
   private[scala] def toMap: Try[Map[String, String]] = {
     Success(Map("clientCertificate" -> clientCertificate, "clientKey" -> clientKey))
   }
+
+  override def toString: String = s"AnalyticsClientCertificate($clientCertificate, <redacted>)"
 }
 
 object AnalyticsClientCertificate {
