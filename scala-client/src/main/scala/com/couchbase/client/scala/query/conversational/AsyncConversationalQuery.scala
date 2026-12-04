@@ -1,12 +1,16 @@
 package com.couchbase.client.scala.query.conversational
 
 import com.couchbase.client.core.api.query.{CoreChatState, CoreConversationalQueryOps}
-import com.couchbase.client.scala.Collection
 import com.couchbase.client.scala.query.conversational.ConversationalQuery.{
   AttachChatOptions,
   BeginChatOptions,
   Chat,
-  ChatHandle
+  Keyspace,
+  MetaData,
+  ModelCredential,
+  ModelOptions,
+  QueryOptions,
+  Result
 }
 import com.couchbase.client.scala.query.conversational.AsyncConversationalQuery.AsyncChat
 import com.couchbase.client.scala.util.CoreCommonConverters.convert
@@ -21,24 +25,26 @@ import scala.util.Try
 class AsyncConversationalQuery private[scala] (private val ops: CoreConversationalQueryOps)(
     implicit ec: ExecutionContext
 ) {
-  type Keyspaces = Seq[Collection]
 
   /** Performs a one-shot conversational query: the query service generates a statement from the prompt and, unless
-    * disabled with [[ConversationalQueryOptions.execute]], may execute it.
+    * disabled with [[ConversationalQuery.QueryOptions.execute]], may execute it.
     *
     * @param prompt    the natural-language prompt
-    * @param keyspaces the collections the query service may use.  Must not be empty
-    * @param options   any options - see [[ConversationalQueryOptions]] for documentation
+    * @param keyspaces the keyspaces the query service may use.  Must not be empty.  Use [[ConversationalQuery.Keyspace.fromCollection]]
+    *                  to get the keyspace of a `Collection`
+    * @param options   any options - see [[ConversationalQuery.QueryOptions]] for documentation
     *
-    * @return a `Future` containing a `Success(ConversationalQueryResult)` (which includes any generated statement and
+    * @return a `Future` containing a `Success(Result)` (which includes any generated statement and
     *         returned rows) if successful, else a `Failure`
     */
   def query(
       prompt: String,
-      keyspaces: Keyspaces,
-      options: ConversationalQueryOptions = ConversationalQueryOptions.Default
-  ): Future[ConversationalQueryResult] = {
-    convert(ops.queryAsync(prompt, ConversationalQuery.toCore(keyspaces), options.toCore))
+      keyspaces: Seq[Keyspace],
+      options: QueryOptions = QueryOptions.Default
+  ): Future[Result] = {
+    Future
+      .fromTry(Try(ConversationalQuery.toCore(keyspaces)))
+      .flatMap(coreKeyspaces => convert(ops.queryAsync(prompt, coreKeyspaces, options.toCore)))
       .map(result => convert(result))
   }
 
@@ -46,16 +52,19 @@ class AsyncConversationalQuery private[scala] (private val ops: CoreConversation
     *
     * Any model and credential in the options are used for all operations on the returned `AsyncChat`.
     *
-    * @param keyspaces the collections the query service may use for the chat.  Must not be empty
+    * @param keyspaces the keyspaces the query service may use.  Must not be empty.  Use [[ConversationalQuery.Keyspace.fromCollection]]
+    *                  to get the keyspace of a `Collection`
     * @param options   any options - see [[ConversationalQuery.BeginChatOptions]] for documentation
     *
     * @return a `Future` containing a `Success(AsyncChat)` if successful, else a `Failure`
     */
   def beginChat(
-      keyspaces: Keyspaces,
+      keyspaces: Seq[Keyspace],
       options: BeginChatOptions = BeginChatOptions.Default
   ): Future[AsyncChat] = {
-    convert(ops.beginChatAsync(ConversationalQuery.toCore(keyspaces), options.toCore))
+    Future
+      .fromTry(Try(ConversationalQuery.toCore(keyspaces)))
+      .flatMap(coreKeyspaces => convert(ops.beginChatAsync(coreKeyspaces, options.toCore)))
       .map(result =>
         new AsyncChat(
           ops,
@@ -71,20 +80,21 @@ class AsyncConversationalQuery private[scala] (private val ops: CoreConversation
     * A convenience overload, equivalent to providing the model and credential with
     * [[ConversationalQuery.BeginChatOptions]].
     *
-    * @param keyspaces  the collections the query service may use for the chat.  Must not be empty
+    * @param keyspaces  the keyspaces the query service may use.  Must not be empty.  Use [[ConversationalQuery.Keyspace.fromCollection]]
+    *                  to get the keyspace of a `Collection`
     * @param model      the model configuration for the returned `AsyncChat`.  It is not sent with this request
     * @param credential the model credential for the returned `AsyncChat`.  It is not sent with this request
     *
     * @return a `Future` containing a `Success(AsyncChat)` if successful, else a `Failure`
     */
   def beginChat(
-      keyspaces: Keyspaces,
+      keyspaces: Seq[Keyspace],
       model: ModelOptions,
       credential: ModelCredential
   ): Future[AsyncChat] =
     beginChat(keyspaces, BeginChatOptions().model(model).credential(credential))
 
-  /** Creates an `AsyncChat` from a previously saved [[ConversationalQuery.ChatHandle]], to continue that chat.
+  /** Creates an `AsyncChat` from a previously saved [[ConversationalQuery.Chat.Handle]], to continue that chat.
     *
     * This is a local operation and performs no server I/O.  In particular, it does not resume a paused chat: use
     * [[AsyncConversationalQuery.AsyncChat.resume]] for that.
@@ -95,20 +105,23 @@ class AsyncConversationalQuery private[scala] (private val ops: CoreConversation
     * @param handle  the handle of the chat to continue
     * @param options any options - see [[ConversationalQuery.AttachChatOptions]] for documentation
     *
-    * @return the `AsyncChat`
+    * @return a `Try` containing a `Success(AsyncChat)`, else a `Failure(InvalidArgumentException)` if the model
+    *         options are not supported with the credential
     */
   def attachChat(
-      handle: ChatHandle,
+      handle: Chat.Handle,
       options: AttachChatOptions = AttachChatOptions.Default
-  ): AsyncChat =
-    new AsyncChat(
-      ops,
-      new CoreChatState(handle.chatId, handle.nodeUuid.orNull),
-      options.model,
-      options.credential
+  ): Try[AsyncChat] =
+    options.validate.map(_ =>
+      new AsyncChat(
+        ops,
+        new CoreChatState(handle.chatId, handle.nodeUuid.orNull),
+        options.model,
+        options.credential
+      )
     )
 
-  /** Creates an `AsyncChat` from a previously saved [[ConversationalQuery.ChatHandle]], to continue that chat.
+  /** Creates an `AsyncChat` from a previously saved [[ConversationalQuery.Chat.Handle]], to continue that chat.
     *
     * A convenience overload, equivalent to providing the model and credential with
     * [[ConversationalQuery.AttachChatOptions]].
@@ -120,9 +133,14 @@ class AsyncConversationalQuery private[scala] (private val ops: CoreConversation
     * @param model      the model configuration for the returned `AsyncChat`
     * @param credential the model credential for the returned `AsyncChat`
     *
-    * @return the `AsyncChat`
+    * @return a `Try` containing a `Success(AsyncChat)`, else a `Failure(InvalidArgumentException)` if the model
+    *         options are not supported with the credential
     */
-  def attachChat(handle: ChatHandle, model: ModelOptions, credential: ModelCredential): AsyncChat =
+  def attachChat(
+      handle: Chat.Handle,
+      model: ModelOptions,
+      credential: ModelCredential
+  ): Try[AsyncChat] =
     attachChat(handle, AttachChatOptions().model(model).credential(credential))
 }
 
@@ -148,42 +166,48 @@ object AsyncConversationalQuery {
       * @param prompt  the natural-language prompt
       * @param options any options - see [[ConversationalQuery.Chat.AskOptions]] for documentation
       *
-      * @return a `Future` containing a `Success(ConversationalQueryResult)` (which includes any generated statement and
+      * @return a `Future` containing a `Success(Result)` (which includes any generated statement and
       *         returned rows) if successful, else a `Failure`
       */
     def ask(
         prompt: String,
         options: Chat.AskOptions = Chat.AskOptions.Default
-    ): Future[ConversationalQueryResult] = {
+    ): Future[Result] = {
       convert(ops.askAsync(state, prompt, options.toCore(model, credential)))
         .map(result => convert(result))
     }
 
     /** Pauses this chat, so the query service persists it until it is resumed or expires.
       *
+      * Pausing and resuming have server prerequisites, including the server edition and metadata storage; see the
+      * Couchbase Server documentation.
+      *
       * The query service may use the model to summarize the conversation first; see
       * [[ConversationalQuery.Chat.PauseOptions.summarize]].
       *
       * @param options any options - see [[ConversationalQuery.Chat.PauseOptions]] for documentation
       *
-      * @return a `Future` containing a `Success(ConversationalQueryMetaData)` if successful, else a `Failure`
+      * @return a `Future` containing a `Success(MetaData)` if successful, else a `Failure`
       */
     def pause(
         options: Chat.PauseOptions = Chat.PauseOptions.Default
-    ): Future[ConversationalQueryMetaData] = {
+    ): Future[MetaData] = {
       convert(ops.pauseAsync(state, options.toCore(model, credential)))
         .map(result => convert(result))
     }
 
     /** Resumes this chat, restoring it to a live state on a query node.
       *
+      * Pausing and resuming have server prerequisites, including the server edition and metadata storage; see the
+      * Couchbase Server documentation.
+      *
       * @param options any options - see [[ConversationalQuery.Chat.ResumeOptions]] for documentation
       *
-      * @return a `Future` containing a `Success(ConversationalQueryMetaData)` if successful, else a `Failure`
+      * @return a `Future` containing a `Success(MetaData)` if successful, else a `Failure`
       */
     def resume(
         options: Chat.ResumeOptions = Chat.ResumeOptions.Default
-    ): Future[ConversationalQueryMetaData] = {
+    ): Future[MetaData] = {
       convert(ops.resumeAsync(state, options.toCore))
         .map(result => convert(result))
     }
@@ -197,11 +221,11 @@ object AsyncConversationalQuery {
       *
       * @param options any options - see [[ConversationalQuery.Chat.EndOptions]] for documentation
       *
-      * @return a `Future` containing a `Success(ConversationalQueryMetaData)` if successful, else a `Failure`
+      * @return a `Future` containing a `Success(MetaData)` if successful, else a `Failure`
       */
     def end(
         options: Chat.EndOptions = Chat.EndOptions.Default
-    ): Future[ConversationalQueryMetaData] = {
+    ): Future[MetaData] = {
       convert(ops.endAsync(state, options.toCore))
         .map(result => convert(result))
     }
@@ -213,9 +237,9 @@ object AsyncConversationalQuery {
       *
       * This is a local operation.
       *
-      * @return a `Try` containing a `Success(ChatHandle)`, else a `Failure(InvalidArgumentException)` if this chat
+      * @return a `Try` containing a `Success(Chat.Handle)`, else a `Failure(InvalidArgumentException)` if this chat
       *         has been ended
       */
-    def handle(): Try[ChatHandle] = ChatHandle.snapshot(state)
+    def handle(): Try[Chat.Handle] = Chat.Handle.snapshot(state)
   }
 }
