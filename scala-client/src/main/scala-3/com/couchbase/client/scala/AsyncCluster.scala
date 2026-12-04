@@ -54,7 +54,10 @@ import com.couchbase.client.scala.diagnostics.{
 }
 import com.couchbase.client.scala.env.{ClusterEnvironment, PasswordAuthenticator, SeedNode}
 import com.couchbase.client.scala.query.{QueryOptions, QueryResult}
-import com.couchbase.client.scala.query.conversational.AsyncConversationalQuery
+import com.couchbase.client.scala.query.conversational.{
+  AsyncConversationalQuery,
+  ConversationalQuery
+}
 import com.couchbase.client.scala.search.SearchOptions
 import com.couchbase.client.scala.search.result.SearchResult
 import com.couchbase.client.scala.search.vector.SearchRequest
@@ -203,9 +206,16 @@ class AsyncCluster private[scala] (
       .map(_ => ())
   }
 
+  /** Provides conversational query: natural-language prompts that the query service turns into statements.
+    *
+    * Throws `FeatureNotAvailableException` if connected with `couchbase2://`, which does not support it.
+    */
   @Stability.Volatile
   @SinceCouchbase("8.5")
-  def conversationalQuery(): AsyncConversationalQuery = conversationalQueryInstance
+  def conversationalQuery(): AsyncConversationalQuery = {
+    ConversationalQuery.requireSupported(conversationalQueryOps)
+    conversationalQueryInstance
+  }
 }
 
 object AsyncCluster {

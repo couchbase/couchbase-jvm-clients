@@ -148,9 +148,16 @@ class Cluster private[scala] (
     AsyncUtils.block(async.waitUntilReady(timeout, options))
   }
 
+  /** Provides conversational query: natural-language prompts that the query service turns into statements.
+    *
+    * Throws `FeatureNotAvailableException` if connected with `couchbase2://`, which does not support it.
+    */
   @Stability.Volatile
   @SinceCouchbase("8.5")
-  def conversationalQuery(): ConversationalQuery = conversationalQueryInstance
+  def conversationalQuery(): ConversationalQuery = {
+    ConversationalQuery.requireSupported(async.conversationalQueryOps)
+    conversationalQueryInstance
+  }
 }
 
 /** Functions to allow creating a `Cluster`, which represents a connection to a Couchbase cluster.
