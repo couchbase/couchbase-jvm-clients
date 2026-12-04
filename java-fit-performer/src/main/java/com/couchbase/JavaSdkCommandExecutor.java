@@ -65,6 +65,7 @@ import com.couchbase.client.java.kv.TouchOptions;
 import com.couchbase.client.java.kv.UnlockOptions;
 import com.couchbase.client.java.kv.UpsertOptions;
 import com.couchbase.client.java.query.QueryMetaData;
+import com.couchbase.client.java.query.QueryMetrics;
 import com.couchbase.client.java.query.QueryOptions;
 import com.couchbase.client.java.query.QueryProfile;
 import com.couchbase.client.java.query.QueryResult;
@@ -95,6 +96,7 @@ import com.couchbase.eventing.EventingHelper;
 import com.couchbase.manager.BucketManagerHelper;
 import com.couchbase.manager.UserManagerHelper;
 import com.couchbase.manager.CollectionManagerHelper;
+import com.couchbase.query.ConversationalQueryHelper;
 import com.couchbase.query.QueryIndexManagerHelper;
 import com.couchbase.search.SearchHelper;
 import com.couchbase.utils.ClusterConnection;
@@ -578,6 +580,9 @@ public class JavaSdkCommandExecutor extends SdkCommandExecutor {
     else if (clc.hasUserManager()) {
       UserManagerHelper.handleUserManager(connection.cluster(), spans, op, result);
     }
+    else if (clc.hasConversationalQuery()) {
+      ConversationalQueryHelper.handleConversationalQuery(connection, spans, op, result);
+    }
 
     if (clc.hasQueryIndexManager()) {
       QueryIndexManagerHelper.handleClusterQueryIndexManager(connection.cluster(), spans, op, result);
@@ -1050,18 +1055,7 @@ public class JavaSdkCommandExecutor extends SdkCommandExecutor {
         }
 
         if (metaData.metrics().isPresent()) {
-            var resultMetricsData = metaData.metrics().get();
-            out.setMetrics(
-                    com.couchbase.client.protocol.sdk.query.QueryMetrics.newBuilder()
-                            .setElapsedTime(convertDuration(resultMetricsData.elapsedTime()))
-                            .setExecutionTime(convertDuration(resultMetricsData.executionTime()))
-                            .setSortCount(resultMetricsData.sortCount())
-                            .setResultSize(resultMetricsData.resultSize())
-                            .setResultCount(resultMetricsData.resultCount())
-                            .setMutationCount(resultMetricsData.mutationCount())
-                            .setErrorCount(resultMetricsData.errorCount())
-                            .setWarningCount(resultMetricsData.warningCount())
-            );
+            out.setMetrics(convertMetrics(metaData.metrics().get()));
         }
 
         if (metaData.profile().isPresent()) {
@@ -1071,6 +1065,18 @@ public class JavaSdkCommandExecutor extends SdkCommandExecutor {
         }
 
         return out;
+    }
+
+    public static com.couchbase.client.protocol.sdk.query.QueryMetrics.Builder convertMetrics(QueryMetrics metrics) {
+        return com.couchbase.client.protocol.sdk.query.QueryMetrics.newBuilder()
+                .setElapsedTime(convertDuration(metrics.elapsedTime()))
+                .setExecutionTime(convertDuration(metrics.executionTime()))
+                .setSortCount(metrics.sortCount())
+                .setResultSize(metrics.resultSize())
+                .setResultCount(metrics.resultCount())
+                .setMutationCount(metrics.mutationCount())
+                .setErrorCount(metrics.errorCount())
+                .setWarningCount(metrics.warningCount());
     }
 
     public static void populateResult(com.couchbase.client.protocol.sdk.query.Command request, com.couchbase.client.protocol.run.Result.Builder result, QueryResult values) {

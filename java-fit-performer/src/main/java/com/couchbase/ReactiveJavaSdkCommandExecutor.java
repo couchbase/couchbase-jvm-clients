@@ -34,6 +34,7 @@ import com.couchbase.eventing.EventingHelper;
 import com.couchbase.manager.BucketManagerHelper;
 import com.couchbase.manager.UserManagerHelper;
 import com.couchbase.manager.CollectionManagerHelper;
+import com.couchbase.query.ConversationalQueryHelper;
 import com.couchbase.query.QueryIndexManagerHelper;
 import com.couchbase.search.SearchHelper;
 import com.couchbase.stream.FluxStreamer;
@@ -673,6 +674,13 @@ public class ReactiveJavaSdkCommandExecutor extends SdkCommandExecutor {
     }
     else if (clc.hasUserManager()) {
       return UserManagerHelper.handleUserManagerReactive(cluster, spans, op, result);
+    }
+    else if (clc.hasConversationalQuery()) {
+      // The Java SDK has no reactive Conversational Query API, so this uses the blocking one.
+      return Mono.fromSupplier(() -> {
+        ConversationalQueryHelper.handleConversationalQuery(connection, spans, op, result);
+        return result.build();
+      });
     }
 
     if (clc.hasQueryIndexManager()) {

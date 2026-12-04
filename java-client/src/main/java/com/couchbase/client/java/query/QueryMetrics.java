@@ -16,6 +16,7 @@
 
 package com.couchbase.client.java.query;
 
+import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.api.query.CoreQueryMetrics;
 
 import java.time.Duration;
@@ -29,7 +30,8 @@ public class QueryMetrics {
 
   private final CoreQueryMetrics internal;
 
-  QueryMetrics(CoreQueryMetrics internal) {
+  @Stability.Internal
+  public QueryMetrics(CoreQueryMetrics internal) {
     this.internal = internal;
   }
 
