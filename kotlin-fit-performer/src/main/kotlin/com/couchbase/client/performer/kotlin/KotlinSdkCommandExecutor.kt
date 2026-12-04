@@ -43,6 +43,7 @@ import com.couchbase.client.performer.kotlin.manager.handleBucketManager
 import com.couchbase.client.performer.kotlin.manager.handleCollectionManager
 import com.couchbase.client.performer.kotlin.manager.handleSearchIndexManager
 import com.couchbase.client.performer.kotlin.manager.handleUserManager
+import com.couchbase.client.performer.kotlin.query.ConversationalQueryHelper
 import com.couchbase.client.performer.kotlin.query.QueryHelper
 import com.couchbase.client.performer.kotlin.search.SearchHelper
 import com.couchbase.client.performer.kotlin.util.ClusterConnection
@@ -337,6 +338,8 @@ class KotlinSdkCommandExecutor(
                     result = SearchHelper.handleClusterSearch(connection, clc)
                 } else if (clc.hasSearchIndexManager()) {
                     result = handleSearchIndexManager(ClusterOrScope(cluster = connection.cluster), op)
+                } else if (clc.hasConversationalQuery()) {
+                    result = ConversationalQueryHelper.handle(connection, op)
                 } else {
                     throw UnsupportedOperationException(IllegalArgumentException("Unknown cluster-level operation"))
                 }
