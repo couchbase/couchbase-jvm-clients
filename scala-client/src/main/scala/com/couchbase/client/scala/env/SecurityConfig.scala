@@ -24,7 +24,9 @@ import java.util.Optional
 import javax.net.ssl.TrustManagerFactory
 import scala.jdk.CollectionConverters._
 
-case class TrustStoreFile(path: Path, password: String, storeType: Option[String])
+case class TrustStoreFile(path: Path, password: String, storeType: Option[String]) {
+  override def toString: String = s"TrustStoreFile($path, <redacted>, $storeType)"
+}
 
 case class SecurityConfig(
     private[scala] val tlsEnabled: Option[Boolean] = None,
