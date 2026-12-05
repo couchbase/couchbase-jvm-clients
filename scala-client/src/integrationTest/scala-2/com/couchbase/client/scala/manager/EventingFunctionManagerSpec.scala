@@ -28,6 +28,7 @@ import com.couchbase.client.scala.{Cluster, Collection, TestUtils}
 import com.couchbase.client.scala.manager.collection.{CollectionManager, CollectionSpec, ScopeSpec}
 import com.couchbase.client.scala.manager.eventing.{
   EventingFunction,
+  EventingFunctionConstantBinding,
   EventingFunctionDcpBoundary,
   EventingFunctionDeploymentStatus,
   EventingFunctionKeyspace,
@@ -36,7 +37,9 @@ import com.couchbase.client.scala.manager.eventing.{
   EventingFunctionManager,
   EventingFunctionProcessingStatus,
   EventingFunctionSettings,
-  EventingFunctionStatus
+  EventingFunctionStatus,
+  EventingFunctionUrlAuth,
+  EventingFunctionUrlBinding
 }
 import com.couchbase.client.scala.query.QueryScanConsistency
 import com.couchbase.client.scala.util.ScalaIntegrationTest
@@ -132,6 +135,81 @@ class EventingFunctionManagerSpec extends ScalaIntegrationTest {
     waitUntilPresentInAllFunctions(funcName)
 
     functions.dropFunction(funcName)
+    waitUntilAbsentFromAllFunctions(funcName)
+  }
+
+  @Test
+  def upsertAndGetFunctionWithBindings(): Unit = {
+    val funcName = UUID.randomUUID.toString
+
+    val urlBindings = Seq(
+      EventingFunctionUrlBinding(
+        "https://none.example.com",
+        "noAuth",
+        EventingFunctionUrlAuth.None,
+        allowCookies = false,
+        validateSslCertificate = true
+      ),
+      EventingFunctionUrlBinding(
+        "https://basic.example.com",
+        "basicAuth",
+        EventingFunctionUrlAuth.Basic("basicUser", Some("basicPassword")),
+        allowCookies = true,
+        validateSslCertificate = false
+      ),
+      EventingFunctionUrlBinding(
+        "https://digest.example.com",
+        "digestAuth",
+        EventingFunctionUrlAuth.Digest("digestUser", Some("digestPassword")),
+        allowCookies = true,
+        validateSslCertificate = true
+      ),
+      EventingFunctionUrlBinding(
+        "https://bearer.example.com",
+        "bearerAuth",
+        EventingFunctionUrlAuth.Bearer("bearerKey"),
+        allowCookies = true,
+        validateSslCertificate = true
+      )
+    )
+
+    val function = EventingFunction(
+      funcName,
+      "function OnUpdate(doc, meta) {}",
+      EventingFunctionKeyspace(
+        sourceCollection.bucketName,
+        Some(sourceCollection.scopeName),
+        Some(sourceCollection.name)
+      ),
+      EventingFunctionKeyspace(
+        metaCollection.bucketName,
+        Some(metaCollection.scopeName),
+        Some(metaCollection.name)
+      ),
+      urlBindings = Some(urlBindings),
+      constantBindings = Some(Seq(EventingFunctionConstantBinding("myConstant", "42")))
+    )
+
+    functions.upsertFunction(function).get
+
+    val read = functions.getFunction(funcName).get
+
+    // The server redacts passwords and bearer keys.
+    assertEquals(
+      Some(
+        Seq(
+          urlBindings(0),
+          urlBindings(1).copy(auth = EventingFunctionUrlAuth.Basic("basicUser", None)),
+          urlBindings(2).copy(auth = EventingFunctionUrlAuth.Digest("digestUser", None)),
+          urlBindings(3).copy(auth = EventingFunctionUrlAuth.Bearer("*****"))
+        )
+      ),
+      read.urlBindings
+    )
+    assertEquals(Some(Seq(EventingFunctionConstantBinding("myConstant", "42"))), read.constantBindings)
+    assert(functions.getAllFunctions().get.exists(_.name == funcName))
+
+    functions.dropFunction(funcName).get
     waitUntilAbsentFromAllFunctions(funcName)
   }
 

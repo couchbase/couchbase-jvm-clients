@@ -223,7 +223,7 @@ private[scala] class AsyncEventingFunctionManagerShared(
 }
 
 private[scala] object AsyncEventingFunctionManagerShared {
-  private def encodeFunction(function: EventingFunction): Array[Byte] = {
+  private[scala] def encodeFunction(function: EventingFunction): Array[Byte] = {
     val func = JsonObject.create
 
     func.put("appname", function.name)
@@ -248,7 +248,7 @@ private[scala] object AsyncEventingFunctionManagerShared {
         cb.foreach(v => {
           constants.add(
             JsonObject.create
-              .put("alias", v.alias)
+              .put("value", v.alias)
               .put("literal", v.literal)
           )
         })
@@ -261,10 +261,10 @@ private[scala] object AsyncEventingFunctionManagerShared {
         val urls = JsonArray.create
         bindings.foreach(c => {
           val map = JsonObject.create
-          map.put("alias", c.alias)
+          map.put("value", c.alias)
           map.put("hostname", c.hostname)
           map.put("allow_cookies", c.allowCookies)
-          map.put("validate_ssl_certificates", c.validateSslCertificate)
+          map.put("validate_ssl_certificate", c.validateSslCertificate)
 
           c.auth match {
             case EventingFunctionUrlAuth.None =>
@@ -273,10 +273,13 @@ private[scala] object AsyncEventingFunctionManagerShared {
               map.put("auth_type", "basic")
               map.put("username", v.username)
               v.password.foreach(x => map.put("password", x))
-            case _: EventingFunctionUrlAuth.Digest =>
+            case v: EventingFunctionUrlAuth.Digest =>
               map.put("auth_type", "digest")
-            case _: EventingFunctionUrlAuth.Bearer =>
+              map.put("username", v.username)
+              v.password.foreach(x => map.put("password", x))
+            case v: EventingFunctionUrlAuth.Bearer =>
               map.put("auth_type", "bearer")
+              map.put("bearer_key", v.key)
           }
           urls.add(map)
         })
@@ -563,7 +566,7 @@ private[scala] object AsyncEventingFunctionManagerShared {
               Some(ja.iterator.map { case v: JsonObjectSafe =>
                 EventingFunctionUrlBinding(
                   v.str("hostname").get,
-                  v.str("alias").get,
+                  v.str("value").get,
                   v.str("auth_type") match {
                     case Success("basic") =>
                       EventingFunctionUrlAuth.Basic(v.str("username").get, None)
