@@ -19,6 +19,7 @@ package com.couchbase.client.core.service;
 import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.diagnostics.EndpointDiagnostics;
 import com.couchbase.client.core.diagnostics.InternalEndpointDiagnostics;
+import com.couchbase.client.core.endpoint.Endpoint;
 import com.couchbase.client.core.msg.Request;
 import com.couchbase.client.core.msg.Response;
 import com.couchbase.client.core.util.HostAndPort;
@@ -89,4 +90,7 @@ public interface Service extends Stateful<ServiceState> {
 
   @Stability.Internal
   Stream<InternalEndpointDiagnostics> internalDiagnostics();
+
+  @Stability.Internal
+  Stream<Endpoint> endpoints();
 }

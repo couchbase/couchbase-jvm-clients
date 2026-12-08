@@ -30,6 +30,7 @@ import com.couchbase.client.core.cnc.events.service.ServiceRemoveIgnoredEvent;
 import com.couchbase.client.core.cnc.events.service.ServiceRemovedEvent;
 import com.couchbase.client.core.diagnostics.EndpointDiagnostics;
 import com.couchbase.client.core.diagnostics.InternalEndpointDiagnostics;
+import com.couchbase.client.core.endpoint.Endpoint;
 import com.couchbase.client.core.env.Authenticator;
 import com.couchbase.client.core.env.CoreEnvironment;
 import com.couchbase.client.core.error.InvalidArgumentException;
@@ -490,6 +491,14 @@ public class Node implements Stateful<NodeState> {
             .stream()
             .flatMap(services -> services.values().stream())
             .flatMap(service -> service.diagnostics());
+  }
+
+  @Stability.Internal
+  public Stream<Endpoint> endpoints() {
+    return services.values()
+      .stream()
+      .flatMap(services -> services.values().stream())
+      .flatMap(Service::endpoints);
   }
 
   @Stability.Internal
