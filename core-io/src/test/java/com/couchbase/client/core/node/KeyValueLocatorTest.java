@@ -19,6 +19,7 @@ package com.couchbase.client.core.node;
 import com.couchbase.client.core.Core;
 import com.couchbase.client.core.CoreContext;
 import com.couchbase.client.core.config.ClusterConfig;
+import com.couchbase.client.core.config.ConfigurationProvider;
 import com.couchbase.client.core.config.CouchbaseBucketConfig;
 import com.couchbase.client.core.config.NodeInfo;
 import com.couchbase.client.core.env.Authenticator;
@@ -28,18 +29,23 @@ import com.couchbase.client.core.msg.Request;
 import com.couchbase.client.core.msg.RequestContext;
 import com.couchbase.client.core.msg.kv.CarrierBucketConfigRequest;
 import com.couchbase.client.core.msg.kv.GetRequest;
+import com.couchbase.client.core.retry.RetryReason;
+import com.couchbase.client.core.retry.RetryStrategy;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
+import static com.couchbase.client.core.util.CbCollections.listOf;
 import static com.couchbase.client.core.util.MockUtil.mockCore;
 import static com.couchbase.client.core.topology.TopologyTestUtils.nodeId;
 import static com.couchbase.client.core.topology.TopologyTestUtils.nodeInfo;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Collections.emptyMap;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -263,6 +269,54 @@ class KeyValueLocatorTest {
     locator.dispatch(request, Collections.singletonList(node), null, null);
 
     verify(request, times(1)).cancel(CancellationReason.TARGET_NODE_REMOVED);
+  }
+
+  /**
+   * While Core replaces nodes keyed by a bootstrap identifier (seed host, seed manager port)
+   * with nodes keyed by the topology identifier, the node list can have the same size
+   * as the config, but lack the node the request maps to. The request must be retried.
+   */
+  @Test
+  void retriesCouchbaseBucketRequestIfNodeMissingButSizesEqual() {
+    NodeInfo nodeInfo1 = nodeInfo("192.168.56.101", emptyMap());
+    NodeInfo nodeInfo2 = nodeInfo("192.168.56.102", emptyMap());
+
+    // Same number of nodes as the config, but node 1 is still keyed by its bootstrap identifier.
+    Node bootstrapNode1 = mock(Node.class);
+    when(bootstrapNode1.identifier()).thenReturn(nodeId("192.168.56.101", 18091));
+    Node node2 = mock(Node.class);
+    when(node2.identifier()).thenReturn(nodeInfo2.id());
+    List<Node> nodes = listOf(bootstrapNode1, node2);
+
+    ClusterConfig configMock = mock(ClusterConfig.class);
+    CouchbaseBucketConfig bucketMock = mock(CouchbaseBucketConfig.class);
+    when(configMock.bucketConfig("bucket")).thenReturn(bucketMock);
+    when(bucketMock.nodes()).thenReturn(listOf(nodeInfo1, nodeInfo2));
+    when(bucketMock.numberOfPartitions()).thenReturn(1024);
+    when(bucketMock.nodeIndexForActive(656, false)).thenReturn((short) 0);
+    when(bucketMock.nodeAtIndex(0)).thenReturn(nodeInfo1);
+
+    RetryStrategy retryStrategy = mock(RetryStrategy.class);
+    when(retryStrategy.shouldRetry(any(), any())).thenReturn(new CompletableFuture<>());
+
+    GetRequest request = mock(GetRequest.class);
+    when(request.bucket()).thenReturn("bucket");
+    when(request.key()).thenReturn("key".getBytes(UTF_8));
+    when(request.retryStrategy()).thenReturn(retryStrategy);
+
+    new KeyValueLocator().dispatch(request, nodes, configMock, coreContextWithNoBucketLoadInProgress());
+
+    verify(bootstrapNode1, never()).send(any());
+    verify(node2, never()).send(any());
+    verify(retryStrategy).shouldRetry(request, RetryReason.NODE_NOT_AVAILABLE);
+  }
+
+  private static CoreContext coreContextWithNoBucketLoadInProgress() {
+    Core core = mockCore();
+    ConfigurationProvider configProvider = mock(ConfigurationProvider.class);
+    when(configProvider.bucketConfigLoadInProgress()).thenReturn(false);
+    when(core.configurationProvider()).thenReturn(configProvider);
+    return core.context();
   }
 
 }
