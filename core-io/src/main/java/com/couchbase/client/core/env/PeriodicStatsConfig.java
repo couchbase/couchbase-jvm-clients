@@ -227,7 +227,9 @@ public class PeriodicStatsConfig {
     }
 
     /**
-     * Number of established connections lost in an interval, without the SDK initiating the disconnect.
+     * Number of unexpected disconnects in an interval: established connections that ended in a way the SDK didn't
+     * plan, whoever initiated it (e.g. the server or network closing them, or the SDK closing them after an error).
+     * Idle HTTP connections closing don't count.
      */
     public Builder breakdownOnUnexpectedDisconnects(final @Nullable Integer count) {
       this.breakdownOnUnexpectedDisconnects = requireNonNegative(count, "breakdownOnUnexpectedDisconnects");
