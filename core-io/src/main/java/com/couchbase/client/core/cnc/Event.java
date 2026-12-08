@@ -16,6 +16,8 @@
 
 package com.couchbase.client.core.cnc;
 
+import com.couchbase.client.core.annotation.Stability;
+
 import java.time.Duration;
 import java.time.Instant;
 
@@ -80,6 +82,17 @@ public interface Event {
    */
   default Throwable cause() {
     return null;
+  }
+
+  /**
+   * Whether the SDK's own logging should log this event.
+   * <p>
+   * Events that return false are still published to the event bus, for applications to consume.
+   *
+   * @return true (the default) if this event should be logged.
+   */
+  default boolean logged() {
+    return true;
   }
 
   /**
