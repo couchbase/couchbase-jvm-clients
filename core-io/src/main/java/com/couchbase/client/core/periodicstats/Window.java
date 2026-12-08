@@ -149,7 +149,7 @@ final class Window {
       start,
       Duration.between(start, end),
       services,
-      new Net(sortedByCount(retries), inflightMax, retryWaitMax, 0, writeBufMaxBytes, schedLag),
+      new Net(sortedByCount(retries), inflightMax, retryWaitMax, writeBufMaxBytes, schedLag),
       sys.toSys(),
       breakdownReasons,
       subWindows
