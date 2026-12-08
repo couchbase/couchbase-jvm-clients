@@ -302,17 +302,15 @@ public final class PeriodicStatsSnapshot {
     private final Map<String, Long> retries;
     private final long inflightMax;
     private final long retryWaitMax;
-    private final long ioQueuedMax;
     private final long writeBufMaxBytes;
     private final Duration schedLagMax;
 
     // Maxes are sampled independently.  retries: by JVM RetryReason name, non-zero only.
     // schedLagMax: how far past their due time the SDK's own scheduled tasks ran, e.g. due to GC pauses or blocked threads.
-    public Net(Map<String, Long> retries, long inflightMax, long retryWaitMax, long ioQueuedMax, long writeBufMaxBytes, Duration schedLagMax) {
+    public Net(Map<String, Long> retries, long inflightMax, long retryWaitMax, long writeBufMaxBytes, Duration schedLagMax) {
       this.retries = Collections.unmodifiableMap(new LinkedHashMap<>(retries));
       this.inflightMax = inflightMax;
       this.retryWaitMax = retryWaitMax;
-      this.ioQueuedMax = ioQueuedMax;
       this.writeBufMaxBytes = writeBufMaxBytes;
       this.schedLagMax = requireNonNull(schedLagMax);
     }
@@ -329,10 +327,6 @@ public final class PeriodicStatsSnapshot {
       return retryWaitMax;
     }
 
-    public long ioQueuedMax() {
-      return ioQueuedMax;
-    }
-
     public long writeBufMaxBytes() {
       return writeBufMaxBytes;
     }
@@ -346,7 +340,6 @@ public final class PeriodicStatsSnapshot {
       m.put("retries", retries);
       m.put("inflight_max", inflightMax);
       m.put("retry_wait_max", retryWaitMax);
-      m.put("io_queued_max", ioQueuedMax);
       m.put("write_buf_max_bytes", writeBufMaxBytes);
       m.put("sched_lag_max_us", micros(schedLagMax));
       return m;
