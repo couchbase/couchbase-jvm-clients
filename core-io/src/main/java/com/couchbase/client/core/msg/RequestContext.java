@@ -414,10 +414,10 @@ public class RequestContext extends CoreContext {
         timings.put("totalDispatchMicros", TimeUnit.NANOSECONDS.toMicros(totalDispatchLatency.get()));
       }
       if (serverLatency != 0) {
-        timings.put("serverMicros", TimeUnit.NANOSECONDS.toMicros(serverLatency));
+        timings.put("serverMicros", serverLatency);
       }
       if (totalServerLatency.get() != 0) {
-        timings.put("totalServerMicros", TimeUnit.NANOSECONDS.toMicros(totalServerLatency.get()));
+        timings.put("totalServerMicros", totalServerLatency.get());
       }
       if (logicalLatency != 0) {
         timings.put("totalMicros", TimeUnit.NANOSECONDS.toMicros(logicalLatency));
