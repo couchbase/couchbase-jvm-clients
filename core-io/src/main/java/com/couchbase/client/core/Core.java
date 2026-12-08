@@ -68,6 +68,7 @@ import com.couchbase.client.core.diagnostics.ClusterState;
 import com.couchbase.client.core.diagnostics.EndpointDiagnostics;
 import com.couchbase.client.core.diagnostics.InternalEndpointDiagnostics;
 import com.couchbase.client.core.diagnostics.WaitUntilReadyHelper;
+import com.couchbase.client.core.endpoint.Endpoint;
 import com.couchbase.client.core.endpoint.http.CoreHttpClient;
 import com.couchbase.client.core.env.Authenticator;
 import com.couchbase.client.core.env.CoreEnvironment;
@@ -539,6 +540,11 @@ public class Core implements CoreCouchbaseOps, AutoCloseable {
   @Stability.Internal
   public Stream<EndpointDiagnostics> diagnostics() {
     return nodes.stream().flatMap(Node::diagnostics);
+  }
+
+  @Stability.Internal
+  public Stream<Endpoint> endpoints() {
+    return nodes.stream().flatMap(Node::endpoints);
   }
 
   @Stability.Internal
