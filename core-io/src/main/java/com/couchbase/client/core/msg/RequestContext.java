@@ -24,6 +24,7 @@ import com.couchbase.client.core.cnc.RequestSpan;
 import com.couchbase.client.core.cnc.tracing.TracingAttribute;
 import com.couchbase.client.core.env.Authenticator;
 import com.couchbase.client.core.env.CoreEnvironment;
+import com.couchbase.client.core.periodicstats.PeriodicStatsCollector;
 import com.couchbase.client.core.retry.RetryReason;
 import com.couchbase.client.core.topology.NodeIdentifier;
 import com.couchbase.client.core.util.HostAndPort;
@@ -227,6 +228,11 @@ public class RequestContext extends CoreContext {
     this.logicallyCompletedAt = System.nanoTime();
 
     endSpan(err);
+
+    PeriodicStatsCollector periodicStats = core().coreResources().periodicStats();
+    if (periodicStats.enabled()) {
+      periodicStats.recordOperation(request, err, logicalRequestLatency(), serverLatency);
+    }
 
     if (!(core().coreResources().meter().isNoopMeter())) {
       long latency = logicalRequestLatency();

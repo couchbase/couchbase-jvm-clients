@@ -1,0 +1,285 @@
+/*
+ * Copyright (c) 2026 Couchbase, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.couchbase.client.core.env;
+
+import com.couchbase.client.core.annotation.Stability;
+import com.couchbase.client.core.error.InvalidArgumentException;
+import org.jspecify.annotations.Nullable;
+
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import static com.couchbase.client.core.util.Validators.notNull;
+
+/**
+ * Configures the periodic stats: a compact summary of SDK operations, connections, internal pressure and
+ * process resources, collected over a fixed interval.
+ * <p>
+ * The interval can be divided into sub-windows. If any breakdown threshold is met during an interval, the
+ * per-sub-window stats are logged as well, so the interval containing the issue can be seen at finer resolution.
+ */
+@Stability.Volatile
+public class PeriodicStatsConfig {
+
+  /**
+   * Controls whether periodic stats are collected and logged.
+   */
+  public enum Mode {
+    /**
+     * Collect stats, and log them every interval.
+     * <p>
+     * Each interval's stats are published as a
+     * {@link com.couchbase.client.core.cnc.events.metrics.PeriodicStatsEvent} on the event bus, which the SDK logs.
+     */
+    LOG,
+
+    /**
+     * Collect stats, but do not log them.
+     * <p>
+     * Each interval's stats are still published as a
+     * {@link com.couchbase.client.core.cnc.events.metrics.PeriodicStatsEvent} on the event bus, for the application to
+     * consume, but the SDK does not log it.
+     */
+    COLLECT_ONLY,
+
+    /**
+     * Do not collect stats.
+     */
+    DISABLED,
+  }
+
+  @Stability.Internal
+  public static class Defaults {
+    public static final Mode DEFAULT_MODE = Mode.LOG;
+    public static final Duration DEFAULT_INTERVAL = Duration.ofMinutes(5);
+    public static final int DEFAULT_SUB_WINDOWS = 5;
+
+    public static final Integer DEFAULT_BREAKDOWN_ON_OPERATION_ERRORS = 1;
+    public static final Integer DEFAULT_BREAKDOWN_ON_OPERATION_TIMEOUTS = 10;
+    public static final Integer DEFAULT_BREAKDOWN_ON_UNEXPECTED_DISCONNECTS = 1;
+    public static final Duration DEFAULT_BREAKDOWN_ON_GC_PAUSE = Duration.ofMillis(500);
+    public static final Integer DEFAULT_BREAKDOWN_ON_AVG_PROCESS_CPU_PERCENT = 90;
+    public static final Integer DEFAULT_BREAKDOWN_ON_HEAP_AFTER_GC_PERCENT = 90;
+  }
+
+  private static final Duration MIN_INTERVAL = Duration.ofSeconds(10);
+
+  private final Mode mode;
+  private final Duration interval;
+  private final int subWindows;
+
+  private final @Nullable Integer breakdownOnOperationErrors;
+  private final @Nullable Integer breakdownOnOperationTimeouts;
+  private final @Nullable Integer breakdownOnUnexpectedDisconnects;
+  private final @Nullable Duration breakdownOnGcPause;
+  private final @Nullable Integer breakdownOnAvgProcessCpuPercent;
+  private final @Nullable Integer breakdownOnHeapAfterGcPercent;
+
+  PeriodicStatsConfig(final Builder builder) {
+    this.mode = builder.mode;
+    this.interval = builder.interval;
+    this.subWindows = builder.subWindows;
+    this.breakdownOnOperationErrors = builder.breakdownOnOperationErrors;
+    this.breakdownOnOperationTimeouts = builder.breakdownOnOperationTimeouts;
+    this.breakdownOnUnexpectedDisconnects = builder.breakdownOnUnexpectedDisconnects;
+    this.breakdownOnGcPause = builder.breakdownOnGcPause;
+    this.breakdownOnAvgProcessCpuPercent = builder.breakdownOnAvgProcessCpuPercent;
+    this.breakdownOnHeapAfterGcPercent = builder.breakdownOnHeapAfterGcPercent;
+  }
+
+  public Mode mode() {
+    return mode;
+  }
+
+  public Duration interval() {
+    return interval;
+  }
+
+  /**
+   * Number of sub-windows each interval is divided into.  0 or 1 means no breakdown.
+   */
+  public int subWindows() {
+    return subWindows;
+  }
+
+  @Stability.Internal
+  public boolean breakdownEnabled() {
+    return subWindows > 1;
+  }
+
+  public @Nullable Integer breakdownOnOperationErrors() {
+    return breakdownOnOperationErrors;
+  }
+
+  public @Nullable Integer breakdownOnOperationTimeouts() {
+    return breakdownOnOperationTimeouts;
+  }
+
+  public @Nullable Integer breakdownOnUnexpectedDisconnects() {
+    return breakdownOnUnexpectedDisconnects;
+  }
+
+  public @Nullable Duration breakdownOnGcPause() {
+    return breakdownOnGcPause;
+  }
+
+  public @Nullable Integer breakdownOnAvgProcessCpuPercent() {
+    return breakdownOnAvgProcessCpuPercent;
+  }
+
+  public @Nullable Integer breakdownOnHeapAfterGcPercent() {
+    return breakdownOnHeapAfterGcPercent;
+  }
+
+  Map<String, Object> exportAsMap() {
+    Map<String, Object> export = new LinkedHashMap<>();
+    export.put("mode", mode.name());
+    export.put("intervalMs", interval.toMillis());
+    export.put("subWindows", subWindows);
+    export.put("breakdownOnOperationErrors", breakdownOnOperationErrors);
+    export.put("breakdownOnOperationTimeouts", breakdownOnOperationTimeouts);
+    export.put("breakdownOnUnexpectedDisconnects", breakdownOnUnexpectedDisconnects);
+    export.put("breakdownOnGcPauseMs", breakdownOnGcPause == null ? null : breakdownOnGcPause.toMillis());
+    export.put("breakdownOnAvgProcessCpuPercent", breakdownOnAvgProcessCpuPercent);
+    export.put("breakdownOnHeapAfterGcPercent", breakdownOnHeapAfterGcPercent);
+    return export;
+  }
+
+  /**
+   * Breakdown thresholds are all "met or exceeded" thresholds.  Passing null or 0 to any of them disables that
+   * trigger.  Negative values are rejected.
+   */
+  public static class Builder {
+    private Mode mode = Defaults.DEFAULT_MODE;
+    private Duration interval = Defaults.DEFAULT_INTERVAL;
+    private int subWindows = Defaults.DEFAULT_SUB_WINDOWS;
+
+    private @Nullable Integer breakdownOnOperationErrors = Defaults.DEFAULT_BREAKDOWN_ON_OPERATION_ERRORS;
+    private @Nullable Integer breakdownOnOperationTimeouts = Defaults.DEFAULT_BREAKDOWN_ON_OPERATION_TIMEOUTS;
+    private @Nullable Integer breakdownOnUnexpectedDisconnects = Defaults.DEFAULT_BREAKDOWN_ON_UNEXPECTED_DISCONNECTS;
+    private @Nullable Duration breakdownOnGcPause = Defaults.DEFAULT_BREAKDOWN_ON_GC_PAUSE;
+    private @Nullable Integer breakdownOnAvgProcessCpuPercent = Defaults.DEFAULT_BREAKDOWN_ON_AVG_PROCESS_CPU_PERCENT;
+    private @Nullable Integer breakdownOnHeapAfterGcPercent = Defaults.DEFAULT_BREAKDOWN_ON_HEAP_AFTER_GC_PERCENT;
+
+    public Builder mode(final Mode mode) {
+      this.mode = notNull(mode, "Mode");
+      return this;
+    }
+
+    /**
+     * How often stats are rolled over and (in {@link Mode#LOG}) logged.  Must be at least 10 seconds.
+     */
+    public Builder interval(final Duration interval) {
+      notNull(interval, "Interval");
+      if (interval.compareTo(MIN_INTERVAL) < 0) {
+        throw InvalidArgumentException.fromMessage("Periodic stats interval must be at least " + MIN_INTERVAL.getSeconds()
+          + " seconds, but was " + interval);
+      }
+      this.interval = interval;
+      return this;
+    }
+
+    /**
+     * Number of sub-windows each interval is divided into, for the breakdown logged when a threshold is met.
+     * 0 or 1 disables the breakdown.
+     */
+    public Builder subWindows(final int subWindows) {
+      if (subWindows < 0) {
+        throw InvalidArgumentException.fromMessage("Periodic stats subWindows must not be negative, but was " + subWindows);
+      }
+      this.subWindows = subWindows;
+      return this;
+    }
+
+    /**
+     * Number of failed operations in an interval, excluding timeouts (see {@link #breakdownOnOperationTimeouts})
+     * and expected errors such as document-not-found.
+     */
+    public Builder breakdownOnOperationErrors(final @Nullable Integer count) {
+      this.breakdownOnOperationErrors = requireNonNegative(count, "breakdownOnOperationErrors");
+      return this;
+    }
+
+    /**
+     * Number of operations that timed out ({@code UnambiguousTimeoutException} or {@code AmbiguousTimeoutException})
+     * in an interval.
+     * <p>
+     * This is separate from {@link #breakdownOnOperationErrors}.
+     */
+    public Builder breakdownOnOperationTimeouts(final @Nullable Integer count) {
+      this.breakdownOnOperationTimeouts = requireNonNegative(count, "breakdownOnOperationTimeouts");
+      return this;
+    }
+
+    /**
+     * Number of established connections lost in an interval, without the SDK initiating the disconnect.
+     */
+    public Builder breakdownOnUnexpectedDisconnects(final @Nullable Integer count) {
+      this.breakdownOnUnexpectedDisconnects = requireNonNegative(count, "breakdownOnUnexpectedDisconnects");
+      return this;
+    }
+
+    /**
+     * Longest single GC pause in an interval.
+     */
+    public Builder breakdownOnGcPause(final @Nullable Duration pause) {
+      if (pause != null && pause.isNegative()) {
+        throw InvalidArgumentException.fromMessage("breakdownOnGcPause must not be negative, but was " + pause);
+      }
+      this.breakdownOnGcPause = pause == null || pause.isZero() ? null : pause;
+      return this;
+    }
+
+    /**
+     * Mean process CPU usage over an interval, as a percentage of all available cores.
+     * <p>
+     * This is the mean rather than the peak, so that brief spikes do not trigger it.
+     */
+    public Builder breakdownOnAvgProcessCpuPercent(final @Nullable Integer percent) {
+      this.breakdownOnAvgProcessCpuPercent = requirePercent(percent, "breakdownOnAvgProcessCpuPercent");
+      return this;
+    }
+
+    /**
+     * Heap still in use after the most recent GC, as a percentage of max heap.
+     */
+    public Builder breakdownOnHeapAfterGcPercent(final @Nullable Integer percent) {
+      this.breakdownOnHeapAfterGcPercent = requirePercent(percent, "breakdownOnHeapAfterGcPercent");
+      return this;
+    }
+
+    public PeriodicStatsConfig build() {
+      return new PeriodicStatsConfig(this);
+    }
+
+    // 0 is normalised to null, so null means "disabled" everywhere downstream.
+    private static @Nullable Integer requireNonNegative(final @Nullable Integer value, final String name) {
+      if (value != null && value < 0) {
+        throw InvalidArgumentException.fromMessage(name + " must not be negative, but was " + value);
+      }
+      return value == null || value == 0 ? null : value;
+    }
+
+    private static @Nullable Integer requirePercent(final @Nullable Integer value, final String name) {
+      if (value != null && (value < 0 || value > 100)) {
+        throw InvalidArgumentException.fromMessage(name + " must be between 0 and 100, but was " + value);
+      }
+      return value == null || value == 0 ? null : value;
+    }
+  }
+}

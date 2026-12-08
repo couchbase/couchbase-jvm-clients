@@ -93,6 +93,7 @@ import com.couchbase.client.core.node.Locator;
 import com.couchbase.client.core.node.Node;
 import com.couchbase.client.core.node.RoundRobinLocator;
 import com.couchbase.client.core.node.ViewLocator;
+import com.couchbase.client.core.periodicstats.PeriodicStatsCollector;
 import com.couchbase.client.core.service.ServiceScope;
 import com.couchbase.client.core.service.ServiceState;
 import com.couchbase.client.core.service.ServiceType;
@@ -342,8 +343,14 @@ public class Core implements CoreCouchbaseOps, AutoCloseable {
       return currentConfig.globalConfig().clusterIdent();
     });
     AbstractMeter abstractMeter = new AbstractMeter(environment.meter(), usedObservabilitySemanticConventions);
-    this.coreResources = new CoreResources(requestTracerDecoratedIfRequired, tip, abstractMeter);
+    this.coreResources = new CoreResources(
+      requestTracerDecoratedIfRequired,
+      tip,
+      abstractMeter,
+      new PeriodicStatsCollector(environment.periodicStatsConfig(), environment.eventBus(), environment.scheduler())
+    );
     this.coreContext = new CoreContext(this, CoreIdGenerator.nextId(), environment, authenticator);
+    coreResources.start(coreContext);
     this.configurationProvider = createConfigurationProvider();
     this.nodes = new CopyOnWriteArrayList<>();
     this.topologyMutations = new SerialTaskQueue(environment.scheduler());
@@ -797,6 +804,7 @@ public class Core implements CoreCouchbaseOps, AutoCloseable {
             .then(configurationProcessor.awaitTermination())
             .doOnTerminate(() -> {
               CoreLimiter.decrement();
+              coreResources.stop();
               eventBus.publish(new ShutdownCompletedEvent(start.elapsed(), coreContext));
             })
             .then();

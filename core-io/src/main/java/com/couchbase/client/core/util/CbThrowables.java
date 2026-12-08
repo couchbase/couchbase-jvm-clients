@@ -26,6 +26,7 @@ import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletionException;
 import java.util.function.Predicate;
 
 import static java.util.Collections.newSetFromMap;
@@ -48,6 +49,14 @@ public class CbThrowables {
       }
     }
     return Optional.empty();
+  }
+
+  // Futures that fail inside a dependent stage (e.g. thenApply) complete with the error wrapped in a CompletionException.
+  public static Throwable unwrapCompletionException(Throwable t) {
+    while (t instanceof CompletionException && t.getCause() != null) {
+      t = t.getCause();
+    }
+    return t;
   }
 
   /**
