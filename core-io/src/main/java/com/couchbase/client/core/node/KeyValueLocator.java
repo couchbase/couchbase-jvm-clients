@@ -159,17 +159,17 @@ public class KeyValueLocator implements Locator {
       }
     }
 
-    if(handleNotEqualNodeSizes(config.nodes().size(), nodes.size(), ctx)) {
-      RetryOrchestrator.maybeRetry(ctx, request, RetryReason.NODE_NOT_AVAILABLE);
+    // The node list can lack the target node even when it has the same size as the config.
+    // For example, while Core replaces nodes keyed by a bootstrap identifier with nodes
+    // keyed by the topology identifier. Always retry; the request timeout bounds the retries.
+    boolean sizesEqual = !handleNotEqualNodeSizes(config.nodes().size(), nodes.size(), ctx);
+    if (sizesEqual && ctx.core().configurationProvider().bucketConfigLoadInProgress()) {
+      RetryOrchestrator.maybeRetry(ctx, request, AuthErrorDecider.isAuthError(ctx.core().internalDiagnostics())
+        ? RetryReason.AUTHENTICATION_ERROR : RetryReason.BUCKET_OPEN_IN_PROGRESS);
       return;
     }
 
-    if (ctx.core().configurationProvider().bucketConfigLoadInProgress()) {
-      RetryOrchestrator.maybeRetry(ctx, request, AuthErrorDecider.isAuthError(ctx.core().internalDiagnostics())
-        ? RetryReason.AUTHENTICATION_ERROR : RetryReason.BUCKET_OPEN_IN_PROGRESS);
-    } else {
-      throw new IllegalStateException("Node not found for request " + request);
-    }
+    RetryOrchestrator.maybeRetry(ctx, request, RetryReason.NODE_NOT_AVAILABLE);
   }
 
   private static boolean precheckCouchbaseBucket(final KeyValueRequest<?> request, final CouchbaseBucketConfig config) {
@@ -232,12 +232,9 @@ public class KeyValueLocator implements Locator {
       }
     }
 
-    if(handleNotEqualNodeSizes(config.nodes().size(), nodes.size(), ctx)) {
-      RetryOrchestrator.maybeRetry(ctx, request, RetryReason.NODE_NOT_AVAILABLE);
-      return;
-    }
-
-    throw new IllegalStateException("Node not found for request" + request);
+    // See the comment in couchbaseBucket about why this always retries.
+    handleNotEqualNodeSizes(config.nodes().size(), nodes.size(), ctx);
+    RetryOrchestrator.maybeRetry(ctx, request, RetryReason.NODE_NOT_AVAILABLE);
   }
 
   private static boolean precheckMemcacheBucket(final KeyValueRequest<?> request, final MemcachedBucketConfig config) {
