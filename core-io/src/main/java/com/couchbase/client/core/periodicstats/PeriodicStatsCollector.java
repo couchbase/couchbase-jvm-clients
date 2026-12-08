@@ -449,8 +449,13 @@ public class PeriodicStatsCollector {
           subSnapshots.add(w.toSnapshot(Collections.emptyList(), Collections.emptyList()));
         }
       }
-      List<String> breakdownReasons = Collections.emptyList(); // Breakdown triggers come in a later stage.
-      PeriodicStatsResult result = new PeriodicStatsResult(Window.merge(subWindows).toSnapshot(breakdownReasons, subSnapshots));
+      Window merged = Window.merge(subWindows);
+      PeriodicStatsSnapshot snapshot = merged.toSnapshot(Collections.emptyList(), subSnapshots);
+      List<String> breakdownReasons = BreakdownTriggers.evaluate(config, snapshot);
+      if (!breakdownReasons.isEmpty()) {
+        snapshot = merged.toSnapshot(breakdownReasons, subSnapshots);
+      }
+      PeriodicStatsResult result = new PeriodicStatsResult(snapshot);
 
       boolean logged = config.mode() == PeriodicStatsConfig.Mode.LOG;
       requireNonNull(eventBus).publish(new PeriodicStatsEvent(requireNonNull(coreContext), result, logged));
