@@ -345,15 +345,15 @@ public final class PeriodicStatsSnapshot {
     private final @Nullable Double processCpuMaxPercent;
     private final @Nullable Double hostCpuAvgPercent;
     private final @Nullable Double hostCpuMaxPercent;
-    private final long heapAvgBytes;
-    private final long heapMaxUsedBytes;
+    private final @Nullable Long heapAvgBytes;
+    private final @Nullable Long heapMaxUsedBytes;
     private final long heapLimitBytes;
     private final @Nullable Long heapAfterGcBytes;
     private final @Nullable Long rssMaxBytes;
     private final @Nullable Long rssLimitBytes;
     private final long gcCount;
     private final Duration gcTotal;
-    private final Duration gcMax;
+    private final @Nullable Duration gcMax;
     private final @Nullable Instant gcMaxAt;
 
     // Nullable fields are null where the platform does not provide them (e.g. RSS off Linux).
@@ -362,15 +362,15 @@ public final class PeriodicStatsSnapshot {
       @Nullable Double processCpuMaxPercent,
       @Nullable Double hostCpuAvgPercent,
       @Nullable Double hostCpuMaxPercent,
-      long heapAvgBytes,
-      long heapMaxUsedBytes,
+      @Nullable Long heapAvgBytes,
+      @Nullable Long heapMaxUsedBytes,
       long heapLimitBytes,
       @Nullable Long heapAfterGcBytes,
       @Nullable Long rssMaxBytes,
       @Nullable Long rssLimitBytes,
       long gcCount,
       Duration gcTotal,
-      Duration gcMax,
+      @Nullable Duration gcMax,
       @Nullable Instant gcMaxAt
     ) {
       this.processCpuAvgPercent = processCpuAvgPercent;
@@ -385,7 +385,7 @@ public final class PeriodicStatsSnapshot {
       this.rssLimitBytes = rssLimitBytes;
       this.gcCount = gcCount;
       this.gcTotal = requireNonNull(gcTotal);
-      this.gcMax = requireNonNull(gcMax);
+      this.gcMax = gcMax;
       this.gcMaxAt = gcMaxAt;
     }
 
@@ -405,11 +405,11 @@ public final class PeriodicStatsSnapshot {
       return hostCpuMaxPercent;
     }
 
-    public long heapAvgBytes() {
+    public @Nullable Long heapAvgBytes() {
       return heapAvgBytes;
     }
 
-    public long heapMaxUsedBytes() {
+    public @Nullable Long heapMaxUsedBytes() {
       return heapMaxUsedBytes;
     }
 
@@ -437,7 +437,7 @@ public final class PeriodicStatsSnapshot {
       return gcTotal;
     }
 
-    public Duration gcMax() {
+    public @Nullable Duration gcMax() {
       return gcMax;
     }
 
@@ -451,15 +451,15 @@ public final class PeriodicStatsSnapshot {
       putIfNotNull(m, "cpu_proc_max_pct", processCpuMaxPercent);
       putIfNotNull(m, "cpu_host_avg_pct", hostCpuAvgPercent);
       putIfNotNull(m, "cpu_host_max_pct", hostCpuMaxPercent);
-      m.put("heap_avg_bytes", heapAvgBytes);
-      m.put("heap_max_bytes", heapMaxUsedBytes);
+      putIfNotNull(m, "heap_avg_bytes", heapAvgBytes);
+      putIfNotNull(m, "heap_max_bytes", heapMaxUsedBytes);
       m.put("heap_limit_bytes", heapLimitBytes);
       putIfNotNull(m, "heap_after_gc_bytes", heapAfterGcBytes);
       putIfNotNull(m, "rss_max_bytes", rssMaxBytes);
       putIfNotNull(m, "rss_limit_bytes", rssLimitBytes);
       m.put("gc_count", gcCount);
       m.put("gc_total_us", micros(gcTotal));
-      m.put("gc_max_us", micros(gcMax));
+      putIfNotNull(m, "gc_max_us", gcMax == null ? null : micros(gcMax));
       putIfNotNull(m, "gc_max_at", gcMaxAt == null ? null : gcMaxAt.toString());
       return m;
     }

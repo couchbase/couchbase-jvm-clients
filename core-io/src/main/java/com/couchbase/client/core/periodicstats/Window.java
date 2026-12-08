@@ -55,14 +55,16 @@ final class Window {
   final Map<ServiceType, ServiceConns> conns;
   // By retry reason name (JVM RetryReason name), non-zero only.
   final Map<String, Long> retries;
+  final SysData sys;
 
-  Window(Instant start, Instant end, Duration schedLag, Map<ServiceType, ServiceOps> ops, Map<ServiceType, ServiceConns> conns, Map<String, Long> retries) {
+  Window(Instant start, Instant end, Duration schedLag, Map<ServiceType, ServiceOps> ops, Map<ServiceType, ServiceConns> conns, Map<String, Long> retries, SysData sys) {
     this.start = requireNonNull(start);
     this.end = requireNonNull(end);
     this.schedLag = requireNonNull(schedLag);
     this.retries = retries.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(new HashMap<>(retries));
     this.ops = ops.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(new EnumMap<>(ops));
     this.conns = conns.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(new EnumMap<>(conns));
+    this.sys = requireNonNull(sys);
   }
 
   // Unexpected disconnects (as defined in RFC 0086), across all services.
@@ -104,7 +106,12 @@ final class Window {
       w.retries.forEach((reason, n) -> mergedRetries.merge(reason, n, Long::sum));
     }
 
-    return new Window(windows.get(0).start, windows.get(windows.size() - 1).end, maxSchedLag, mergedOps, mergedConns, mergedRetries);
+    List<SysData> sys = new ArrayList<>();
+    for (Window w : windows) {
+      sys.add(w.sys);
+    }
+
+    return new Window(windows.get(0).start, windows.get(windows.size() - 1).end, maxSchedLag, mergedOps, mergedConns, mergedRetries, SysData.merge(sys));
   }
 
   PeriodicStatsSnapshot toSnapshot(List<String> breakdownReasons, List<PeriodicStatsSnapshot> subWindows) {
@@ -129,10 +136,139 @@ final class Window {
       Duration.between(start, end),
       services,
       new Net(sortedByCount(retries), 0, 0, 0, 0, schedLag),
-      new Sys(null, null, null, null, 0, 0, 0, null, null, null, 0, Duration.ZERO, Duration.ZERO, null),
+      sys.toSys(),
       breakdownReasons,
       subWindows
     );
+  }
+
+  // Raw readings for the sys line.  Percentages are only worked out in toSys(), so merging never averages them.
+  static final class SysData {
+    static final SysData NONE = new SysData(-1, 0, -1, -1, -1, -1, 0, 0, -1, -1, -1, 0, 0, -1, -1, 0, null);
+
+    // Process CPU time used, or -1 if not available.
+    final long cpuNanos;
+    // Wall time multiplied by available cores: the CPU time that would mean every core fully busy.
+    final long cpuCapacityNanos;
+    // Highest process CPU % between two samples, or -1 if none.
+    final double processCpuMaxPercent;
+    // Whole-host CPU ticks busy, and in total, over all cores.  Both -1 if not available.
+    final long hostBusyTicks;
+    final long hostTotalTicks;
+    // Highest host CPU % between two samples, or -1 if none.
+    final double hostCpuMaxPercent;
+    // Heap used, summed over samples, for the average.
+    final long heapUsedSumBytes;
+    final long heapSamples;
+    // -1 if no samples.
+    final long heapMaxUsedBytes;
+    // -1 if not available.
+    final long rssMaxBytes;
+    // Last reading, not a delta.  -1 if no limit, or not available.
+    final long rssLimitBytes;
+    final long gcCount;
+    final long gcMillis;
+    // Longest GC, or -1 if not available (0 if none happened).  When it began, epoch millis, or -1 if none.
+    final long gcMaxMillis;
+    final long gcMaxAtMillis;
+    // Last reading, not a delta.
+    final long heapLimitBytes;
+    // Last reading, not a delta.
+    final @Nullable Long heapAfterGcBytes;
+
+    SysData(
+      long cpuNanos,
+      long cpuCapacityNanos,
+      double processCpuMaxPercent,
+      long hostBusyTicks,
+      long hostTotalTicks,
+      double hostCpuMaxPercent,
+      long heapUsedSumBytes,
+      long heapSamples,
+      long heapMaxUsedBytes,
+      long rssMaxBytes,
+      long rssLimitBytes,
+      long gcCount,
+      long gcMillis,
+      long gcMaxMillis,
+      long gcMaxAtMillis,
+      long heapLimitBytes,
+      @Nullable Long heapAfterGcBytes
+    ) {
+      this.cpuNanos = cpuNanos;
+      this.cpuCapacityNanos = cpuCapacityNanos;
+      this.processCpuMaxPercent = processCpuMaxPercent;
+      this.hostBusyTicks = hostBusyTicks;
+      this.hostTotalTicks = hostTotalTicks;
+      this.hostCpuMaxPercent = hostCpuMaxPercent;
+      this.heapUsedSumBytes = heapUsedSumBytes;
+      this.heapSamples = heapSamples;
+      this.heapMaxUsedBytes = heapMaxUsedBytes;
+      this.rssMaxBytes = rssMaxBytes;
+      this.rssLimitBytes = rssLimitBytes;
+      this.gcCount = gcCount;
+      this.gcMillis = gcMillis;
+      this.gcMaxMillis = gcMaxMillis;
+      this.gcMaxAtMillis = gcMaxAtMillis;
+      this.heapLimitBytes = heapLimitBytes;
+      this.heapAfterGcBytes = heapAfterGcBytes;
+    }
+
+    // Sums the deltas, takes the max of the maxes, and takes the last window's readings.
+    static SysData merge(List<SysData> list) {
+      long cpuNanos = 0;
+      long cpuCapacityNanos = 0;
+      double processCpuMaxPercent = -1;
+      long hostBusyTicks = 0;
+      long hostTotalTicks = 0;
+      double hostCpuMaxPercent = -1;
+      long heapUsedSumBytes = 0;
+      long heapSamples = 0;
+      long heapMaxUsedBytes = -1;
+      long rssMaxBytes = -1;
+      long gcCount = 0;
+      long gcMillis = 0;
+      long gcMaxMillis = -1;
+      long gcMaxAtMillis = -1;
+      for (SysData s : list) {
+        cpuNanos = cpuNanos < 0 || s.cpuNanos < 0 ? -1 : cpuNanos + s.cpuNanos;
+        cpuCapacityNanos += s.cpuCapacityNanos;
+        boolean hostOk = hostBusyTicks >= 0 && s.hostBusyTicks >= 0;
+        hostBusyTicks = hostOk ? hostBusyTicks + s.hostBusyTicks : -1;
+        hostTotalTicks = hostOk ? hostTotalTicks + s.hostTotalTicks : -1;
+        processCpuMaxPercent = Math.max(processCpuMaxPercent, s.processCpuMaxPercent);
+        hostCpuMaxPercent = Math.max(hostCpuMaxPercent, s.hostCpuMaxPercent);
+        heapUsedSumBytes += s.heapUsedSumBytes;
+        heapSamples += s.heapSamples;
+        heapMaxUsedBytes = Math.max(heapMaxUsedBytes, s.heapMaxUsedBytes);
+        rssMaxBytes = Math.max(rssMaxBytes, s.rssMaxBytes);
+        gcCount += s.gcCount;
+        gcMillis += s.gcMillis;
+        if (s.gcMaxMillis > gcMaxMillis) {
+          gcMaxMillis = s.gcMaxMillis;
+          gcMaxAtMillis = s.gcMaxAtMillis;
+        }
+      }
+      SysData last = list.get(list.size() - 1);
+      return new SysData(cpuNanos, cpuCapacityNanos, processCpuMaxPercent, hostBusyTicks, hostTotalTicks, hostCpuMaxPercent, heapUsedSumBytes, heapSamples, heapMaxUsedBytes, rssMaxBytes, last.rssLimitBytes, gcCount, gcMillis, gcMaxMillis, gcMaxAtMillis, last.heapLimitBytes, last.heapAfterGcBytes);
+    }
+
+    Sys toSys() {
+      Double processCpuAvg = cpuNanos < 0 || cpuCapacityNanos <= 0 ? null : 100.0 * cpuNanos / cpuCapacityNanos;
+      Double hostCpuAvg = hostBusyTicks < 0 || hostTotalTicks <= 0 ? null : 100.0 * hostBusyTicks / hostTotalTicks;
+      return new Sys(
+        processCpuAvg, processCpuMaxPercent < 0 ? null : processCpuMaxPercent,
+        hostCpuAvg, hostCpuMaxPercent < 0 ? null : hostCpuMaxPercent,
+        heapSamples == 0 ? null : heapUsedSumBytes / heapSamples,
+        heapMaxUsedBytes < 0 ? null : heapMaxUsedBytes,
+        heapLimitBytes, heapAfterGcBytes,
+        rssMaxBytes < 0 ? null : rssMaxBytes,
+        rssLimitBytes < 0 ? null : rssLimitBytes,
+        gcCount, Duration.ofMillis(gcMillis),
+        gcMaxMillis < 0 ? null : Duration.ofMillis(gcMaxMillis),
+        gcMaxAtMillis < 0 ? null : Instant.ofEpochMilli(gcMaxAtMillis)
+      );
+    }
   }
 
   static final class ServiceOps {

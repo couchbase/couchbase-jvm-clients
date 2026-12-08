@@ -179,12 +179,12 @@ public final class PeriodicStatsFormatter {
       .append(" host avg=").append(percent(sys.hostCpuAvgPercent()))
       .append(" max=").append(percent(sys.hostCpuMaxPercent()));
 
-    sb.append(SEP).append("heap avg=").append(bytes(sys.heapAvgBytes()))
-      .append(" max=").append(bytes(sys.heapMaxUsedBytes()));
+    sb.append(SEP).append("heap avg=").append(bytesOrDash(sys.heapAvgBytes()))
+      .append(" max=").append(bytesOrDash(sys.heapMaxUsedBytes()));
     if (detailed) {
       sb.append('/').append(bytes(sys.heapLimitBytes()));
     }
-    sb.append(" after_gc=").append(sys.heapAfterGcBytes() == null ? "-" : bytes(sys.heapAfterGcBytes()));
+    sb.append(" after_gc=").append(bytesOrDash(sys.heapAfterGcBytes()));
 
     if (sys.rssMaxBytes() != null) {
       sb.append(SEP).append("rss max=").append(bytes(sys.rssMaxBytes()));
@@ -195,7 +195,7 @@ public final class PeriodicStatsFormatter {
 
     sb.append(SEP).append("gc n=").append(count(sys.gcCount()))
       .append(" total=").append(duration(sys.gcTotal()))
-      .append(" max=").append(duration(sys.gcMax()));
+      .append(" max=").append(durationOrDash(sys.gcMax()));
     if (detailed && sys.gcCount() > 0) {
       sb.append(at(sys.gcMaxAt(), zone));
     }
@@ -261,6 +261,14 @@ public final class PeriodicStatsFormatter {
       return decimal(ms) + "ms";
     }
     return decimal(ms / 1000) + "s";
+  }
+
+  static String bytesOrDash(@Nullable Long b) {
+    return b == null ? "-" : bytes(b);
+  }
+
+  static String durationOrDash(@Nullable Duration d) {
+    return d == null ? "-" : duration(d);
   }
 
   static String bytes(long b) {
