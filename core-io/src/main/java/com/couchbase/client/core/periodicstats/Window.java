@@ -50,6 +50,11 @@ final class Window {
   final Instant end;
   // How late the collector's own tick ran, for the tick that ended this window.
   final Duration schedLag;
+  // Peak bytes waiting to be written, summed across all connections, from the 1s samples.
+  final long writeBufMaxBytes;
+  // Peak in-flight requests, and peak waiting on a retry backoff, from the 1s samples.  Sampled independently.
+  final long inflightMax;
+  final long retryWaitMax;
   // Only services with activity in the window.
   final Map<ServiceType, ServiceOps> ops;
   final Map<ServiceType, ServiceConns> conns;
@@ -57,10 +62,13 @@ final class Window {
   final Map<String, Long> retries;
   final SysData sys;
 
-  Window(Instant start, Instant end, Duration schedLag, Map<ServiceType, ServiceOps> ops, Map<ServiceType, ServiceConns> conns, Map<String, Long> retries, SysData sys) {
+  Window(Instant start, Instant end, Duration schedLag, long writeBufMaxBytes, long inflightMax, long retryWaitMax, Map<ServiceType, ServiceOps> ops, Map<ServiceType, ServiceConns> conns, Map<String, Long> retries, SysData sys) {
     this.start = requireNonNull(start);
     this.end = requireNonNull(end);
     this.schedLag = requireNonNull(schedLag);
+    this.writeBufMaxBytes = writeBufMaxBytes;
+    this.inflightMax = inflightMax;
+    this.retryWaitMax = retryWaitMax;
     this.retries = retries.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(new HashMap<>(retries));
     this.ops = ops.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(new EnumMap<>(ops));
     this.conns = conns.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(new EnumMap<>(conns));
@@ -81,10 +89,16 @@ final class Window {
       throw new IllegalArgumentException("Cannot merge zero windows");
     }
     Duration maxSchedLag = Duration.ZERO;
+    long maxWriteBuf = 0;
+    long maxInflight = 0;
+    long maxRetryWait = 0;
     for (Window w : windows) {
       if (w.schedLag.compareTo(maxSchedLag) > 0) {
         maxSchedLag = w.schedLag;
       }
+      maxWriteBuf = Math.max(maxWriteBuf, w.writeBufMaxBytes);
+      maxInflight = Math.max(maxInflight, w.inflightMax);
+      maxRetryWait = Math.max(maxRetryWait, w.retryWaitMax);
     }
 
     Map<ServiceType, List<ServiceOps>> opsByService = new EnumMap<>(ServiceType.class);
@@ -111,7 +125,7 @@ final class Window {
       sys.add(w.sys);
     }
 
-    return new Window(windows.get(0).start, windows.get(windows.size() - 1).end, maxSchedLag, mergedOps, mergedConns, mergedRetries, SysData.merge(sys));
+    return new Window(windows.get(0).start, windows.get(windows.size() - 1).end, maxSchedLag, maxWriteBuf, maxInflight, maxRetryWait, mergedOps, mergedConns, mergedRetries, SysData.merge(sys));
   }
 
   PeriodicStatsSnapshot toSnapshot(List<String> breakdownReasons, List<PeriodicStatsSnapshot> subWindows) {
@@ -135,7 +149,7 @@ final class Window {
       start,
       Duration.between(start, end),
       services,
-      new Net(sortedByCount(retries), 0, 0, 0, 0, schedLag),
+      new Net(sortedByCount(retries), inflightMax, retryWaitMax, 0, writeBufMaxBytes, schedLag),
       sys.toSys(),
       breakdownReasons,
       subWindows
