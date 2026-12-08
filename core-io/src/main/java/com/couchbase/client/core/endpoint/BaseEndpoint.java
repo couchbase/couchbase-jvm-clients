@@ -222,6 +222,13 @@ public abstract class BaseEndpoint implements Endpoint {
   private long firstSawTargetAbsentNanos = 0;
 
   /**
+   * Why the SDK is disconnecting this endpoint, for the periodic stats.
+   *
+   * <p>Set before disconnect() runs, as that may be deferred.</p>
+   */
+  private volatile DisconnectReason disconnectReason = DisconnectReason.UNSPECIFIED;
+
+  /**
    * Constructor to create a new endpoint, usually called by subclasses.
    *
    * @param hostname the remote hostname.
@@ -615,6 +622,13 @@ public abstract class BaseEndpoint implements Endpoint {
       state.transition(EndpointState.DISCONNECTING);
       closeChannel(this.channel);
     }
+  }
+
+  @Override
+  @Stability.Internal
+  public void disconnect(DisconnectReason reason) {
+    disconnectReason = reason;
+    disconnect();
   }
 
   @Override
