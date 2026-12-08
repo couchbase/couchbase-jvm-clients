@@ -67,6 +67,7 @@ public class PeriodicStatsEvent extends AbstractEvent {
 
   @Override
   public String description() {
-    return "coreId=0x" + Long.toHexString(coreContext.id()) + "\n" + result;
+    // Formatted as in the HELLO connection ID, which the server logs verbatim.
+    return "coreId=" + String.format("%016X", coreContext.id()) + "\n" + result;
   }
 }

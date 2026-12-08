@@ -20,8 +20,10 @@ import com.couchbase.client.core.CoreContext;
 import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.cnc.EventBus;
 import com.couchbase.client.core.cnc.events.metrics.PeriodicStatsEvent;
+import com.couchbase.client.core.endpoint.DisconnectReason;
 import com.couchbase.client.core.env.PeriodicStatsConfig;
 import com.couchbase.client.core.msg.Request;
+import com.couchbase.client.core.retry.RetryReason;
 import com.couchbase.client.core.service.ServiceType;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -34,11 +36,14 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.function.Consumer;
 
 import static java.util.Objects.requireNonNull;
 
@@ -54,6 +59,8 @@ import static java.util.Objects.requireNonNull;
 public class PeriodicStatsCollector {
   private static final Logger logger = LoggerFactory.getLogger(PeriodicStatsCollector.class);
   private static final ServiceType[] SERVICE_TYPES = ServiceType.values();
+  private static final RetryReason[] RETRY_REASONS = RetryReason.values();
+  private static final PeriodicStatsCollector DISABLED = new PeriodicStatsCollector();
 
   private final PeriodicStatsConfig config;
   private final @Nullable EventBus eventBus;
@@ -62,6 +69,11 @@ public class PeriodicStatsCollector {
 
   // Indexed by ServiceType ordinal.  Created on a service's first operation, so unused services cost nothing.
   private final AtomicReferenceArray<@Nullable ServiceOperationRecorder> operations = new AtomicReferenceArray<>(SERVICE_TYPES.length);
+  // Indexed by ServiceType ordinal.  Created on a service's first connection activity.
+  private final AtomicReferenceArray<@Nullable ServiceConnectionRecorder> connections = new AtomicReferenceArray<>(SERVICE_TYPES.length);
+
+  // Indexed by RetryReason ordinal.
+  private final AtomicLongArray retries = new AtomicLongArray(RETRY_REASONS.length);
 
   // All guarded by `this`.
   private boolean started;
@@ -89,7 +101,7 @@ public class PeriodicStatsCollector {
   }
 
   public static PeriodicStatsCollector disabled() {
-    return new PeriodicStatsCollector();
+    return DISABLED;
   }
 
   public boolean enabled() {
@@ -128,6 +140,55 @@ public class PeriodicStatsCollector {
       recorder = operations.get(index);
     }
     return requireNonNull(recorder);
+  }
+
+  // Called each time a request is scheduled for retry.  Can be hot (e.g. a burst of not-my-vbucket during rebalance).
+  public void recordRetry(RetryReason reason) {
+    if (!enabled) {
+      return;
+    }
+    retries.incrementAndGet(reason.ordinal());
+  }
+
+  // Connection lifecycle, from BaseEndpoint.
+
+  // Each connect attempt (including each retry after a backoff) ends as a success or a failure.  Attempts abandoned
+  // because the SDK is disconnecting are neither, and aren't counted.
+
+  public void recordConnectSuccess(ServiceType type) {
+    recordConnection(type, ServiceConnectionRecorder::ok);
+  }
+
+  // err: the raw failure, before BaseEndpoint annotates it.
+  public void recordConnectFailure(ServiceType type, Throwable err) {
+    recordConnection(type, r -> r.failure(ConnectionFailure.categorize(err)));
+  }
+
+  // An established connection ended in a way the SDK didn't plan, whoever initiated it.
+  public void recordUnexpectedDisconnect(ServiceType type) {
+    recordConnection(type, ServiceConnectionRecorder::unexpected);
+  }
+
+  // An established connection the SDK closed.
+  public void recordConnectionClosed(ServiceType type, DisconnectReason reason) {
+    recordConnection(type, r -> r.closed(reason));
+  }
+
+  private void recordConnection(ServiceType type, Consumer<ServiceConnectionRecorder> action) {
+    if (!enabled) {
+      return;
+    }
+    try {
+      int index = type.ordinal();
+      ServiceConnectionRecorder recorder = connections.get(index);
+      if (recorder == null) {
+        connections.compareAndSet(index, null, new ServiceConnectionRecorder());
+        recorder = connections.get(index);
+      }
+      action.accept(requireNonNull(recorder));
+    } catch (RuntimeException e) {
+      logger.debug("Failed to record connection activity for periodic stats", e);
+    }
   }
 
   public synchronized void start(CoreContext coreContext) {
@@ -219,7 +280,22 @@ public class PeriodicStatsCollector {
         ops.put(SERVICE_TYPES[i], harvested);
       }
     }
-    return new Window(start, end, schedLag, ops);
+    Map<ServiceType, Window.ServiceConns> conns = new EnumMap<>(ServiceType.class);
+    for (int i = 0; i < SERVICE_TYPES.length; i++) {
+      ServiceConnectionRecorder recorder = connections.get(i);
+      Window.ServiceConns harvested = recorder == null ? null : recorder.harvest();
+      if (harvested != null) {
+        conns.put(SERVICE_TYPES[i], harvested);
+      }
+    }
+    Map<String, Long> retriesByReason = new HashMap<>();
+    for (int i = 0; i < RETRY_REASONS.length; i++) {
+      long n = retries.getAndSet(i, 0);
+      if (n > 0) {
+        retriesByReason.put(RETRY_REASONS[i].name(), n);
+      }
+    }
+    return new Window(start, end, schedLag, ops, conns, retriesByReason);
   }
 
   // Called with `this` held.

@@ -323,6 +323,7 @@ public class RequestContext extends CoreContext {
     });
     retryAttempts.incrementAndGet();
     this.lastRetryDuration = lastRetryDuration;
+    core().coreResources().periodicStats().recordRetry(reason);
     return this;
   }
 

@@ -152,8 +152,8 @@ public final class PeriodicStatsSnapshot {
     }
 
     public boolean hasActivity() {
-      return ops > 0 || errorCount() > 0 || connections.attempts() > 0 || connections.failureCount() > 0
-        || connections.dropped() > 0 || connections.closed() > 0;
+      return ops > 0 || errorCount() > 0 || connections.ok() > 0 || connections.failureCount() > 0
+        || connections.unexpected() > 0 || connections.closed() > 0;
     }
 
     public long errorCount() {
@@ -182,7 +182,8 @@ public final class PeriodicStatsSnapshot {
       m.put("errors", errors);
       putIfNotNull(m, "client_us", client == null ? null : client.exportAsMap());
       putIfNotNull(m, "server_us", server == null ? null : server.exportAsMap());
-      m.put("conn", connections.exportAsMap());
+      m.put("connect", connections.exportConnectAsMap());
+      m.put("disconnect", connections.exportDisconnectAsMap());
       return m;
     }
   }
@@ -227,26 +228,21 @@ public final class PeriodicStatsSnapshot {
   }
 
   public static final class Connections {
-    private final long attempts;
     private final long ok;
     private final Map<String, Long> failures;
-    private final long dropped;
+    private final long unexpected;
     private final long closed;
     private final @Nullable Long closedIdle;
 
-    // failures: by category (ConnectTimeout, ConnectionRefused, TlsFailure, AuthenticationFailure, Other).
+    // failures: by category (ConnectTimeout, ConnectionRefused, TlsFailure, AuthenticationFailure, BucketNotAccessible,
+    // BucketNotOnNode, Other).
     // closedIdle: null where not applicable (KV).
-    public Connections(long attempts, long ok, Map<String, Long> failures, long dropped, long closed, @Nullable Long closedIdle) {
-      this.attempts = attempts;
+    public Connections(long ok, Map<String, Long> failures, long unexpected, long closed, @Nullable Long closedIdle) {
       this.ok = ok;
       this.failures = Collections.unmodifiableMap(new LinkedHashMap<>(failures));
-      this.dropped = dropped;
+      this.unexpected = unexpected;
       this.closed = closed;
       this.closedIdle = closedIdle;
-    }
-
-    public long attempts() {
-      return attempts;
     }
 
     public long ok() {
@@ -261,8 +257,8 @@ public final class PeriodicStatsSnapshot {
       return failures;
     }
 
-    public long dropped() {
-      return dropped;
+    public long unexpected() {
+      return unexpected;
     }
 
     public long closed() {
@@ -273,12 +269,16 @@ public final class PeriodicStatsSnapshot {
       return closedIdle;
     }
 
-    Map<String, Object> exportAsMap() {
+    Map<String, Object> exportConnectAsMap() {
       Map<String, Object> m = new LinkedHashMap<>();
-      m.put("attempts", attempts);
       m.put("ok", ok);
       m.put("fail", failures);
-      m.put("dropped", dropped);
+      return m;
+    }
+
+    Map<String, Object> exportDisconnectAsMap() {
+      Map<String, Object> m = new LinkedHashMap<>();
+      m.put("unexpected", unexpected);
       m.put("closed", closed);
       putIfNotNull(m, "closed_idle", closedIdle);
       return m;
@@ -293,7 +293,7 @@ public final class PeriodicStatsSnapshot {
     private final long outBufMaxBytes;
     private final Duration schedLagMax;
 
-    // Maxes are sampled independently.  retries: by retry reason (RFC name where one exists), non-zero only.
+    // Maxes are sampled independently.  retries: by JVM RetryReason name, non-zero only.
     // schedLagMax: how far past their due time the SDK's own scheduled tasks ran, e.g. due to GC pauses or blocked threads.
     public Net(Map<String, Long> retries, long inflightMax, long retryWaitMax, long ioQueuedMax, long outBufMaxBytes, Duration schedLagMax) {
       this.retries = Collections.unmodifiableMap(new LinkedHashMap<>(retries));

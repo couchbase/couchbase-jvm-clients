@@ -16,6 +16,7 @@
 
 package com.couchbase.client.core.endpoint;
 
+import com.couchbase.client.core.CoreResources;
 import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.cnc.Event;
 import com.couchbase.client.core.cnc.events.endpoint.EndpointConnectedEvent;
@@ -57,6 +58,7 @@ import com.couchbase.client.core.io.netty.kv.ConnectTimings;
 import com.couchbase.client.core.msg.CancellationReason;
 import com.couchbase.client.core.msg.Request;
 import com.couchbase.client.core.msg.Response;
+import com.couchbase.client.core.periodicstats.PeriodicStatsCollector;
 import com.couchbase.client.core.retry.RetryOrchestrator;
 import com.couchbase.client.core.retry.RetryReason;
 import com.couchbase.client.core.retry.reactor.Retry;
@@ -222,6 +224,12 @@ public abstract class BaseEndpoint implements Endpoint {
   private long firstSawTargetAbsentNanos = 0;
 
   /**
+   * Set while a connection is established and not yet counted in the periodic stats as an unexpected disconnect
+   * or closed, so each connection is counted as exactly one of the two.
+   */
+  private final AtomicBoolean establishedNotYetCounted = new AtomicBoolean(false);
+
+  /**
    * Why the SDK is disconnecting this endpoint, for the periodic stats.
    *
    * <p>Set before disconnect() runs, as that may be deferred.</p>
@@ -343,6 +351,8 @@ public abstract class BaseEndpoint implements Endpoint {
     final EndpointContext endpointContext = this.endpointContext.get();
 
     final AtomicLong attemptStart = new AtomicLong();
+    // Periodic stats: whether the current attempt got as far as connecting, so its failure is counted.
+    final AtomicBoolean attemptStarted = new AtomicBoolean(false);
     Mono
       .defer((Supplier<Mono<Channel>>) () -> {
         CoreEnvironment env = endpointContext.environment();
@@ -424,6 +434,7 @@ public abstract class BaseEndpoint implements Endpoint {
 
         state.transition(EndpointState.CONNECTING);
         attemptStart.set(System.nanoTime());
+        attemptStarted.set(true);
         ChannelFuture connectFuture = channelBootstrap.connect();
         return channelFutureIntoMono(connectFuture)
           // Netty completes this "connect" future immediately _prior_ to calling channelActive.
@@ -437,6 +448,7 @@ public abstract class BaseEndpoint implements Endpoint {
           .doOnError(TimeoutException.class, e -> connectFuture.channel().close());
       })
       .onErrorResume(throwable -> {
+        boolean startedAttemptFailed = attemptStarted.getAndSet(false);
         state.transition(EndpointState.DISCONNECTED);
         if (disconnect.get()) {
           endpointContext.environment().eventBus().publish(
@@ -447,6 +459,10 @@ public abstract class BaseEndpoint implements Endpoint {
           );
           return Mono.empty();
         } else {
+          if (startedAttemptFailed) {
+            // The raw failure: doOnRetry annotates it in a way that hides connect timeouts.
+            periodicStats().recordConnectFailure(serviceType, throwable);
+          }
           return Mono.error(throwable);
         }
       })
@@ -531,6 +547,8 @@ public abstract class BaseEndpoint implements Endpoint {
             this.endpointContext.set(newContext);
             this.circuitBreaker.reset();
             lastConnectedAt = now;
+            periodicStats().recordConnectSuccess(serviceType);
+            establishedNotYetCounted.set(true);
             state.transition(EndpointState.CONNECTED);
           }
         },
@@ -619,6 +637,9 @@ public abstract class BaseEndpoint implements Endpoint {
   @Override
   public void disconnect() {
     if (disconnect.compareAndSet(false, true)) {
+      if (establishedNotYetCounted.getAndSet(false)) {
+        periodicStats().recordConnectionClosed(serviceType, disconnectReason);
+      }
       state.transition(EndpointState.DISCONNECTING);
       closeChannel(this.channel);
     }
@@ -629,6 +650,19 @@ public abstract class BaseEndpoint implements Endpoint {
   public void disconnect(DisconnectReason reason) {
     disconnectReason = reason;
     disconnect();
+  }
+
+  private PeriodicStatsCollector periodicStats() {
+    try {
+      CoreResources resources = endpointContext.get().core().coreResources();
+      if (resources != null && resources.periodicStats() != null) {
+        return resources.periodicStats();
+      }
+    } catch (RuntimeException e) {
+      // For mocking tests
+      log.debug("Could not get the periodic stats collector", e);
+    }
+    return PeriodicStatsCollector.disabled();
   }
 
   @Override
@@ -663,6 +697,15 @@ public abstract class BaseEndpoint implements Endpoint {
     long connectedSince = System.nanoTime() - lastConnectedAt;
 
     if (state() == EndpointState.CONNECTED) {
+      if (establishedNotYetCounted.getAndSet(false)) {
+        // An HTTP connection lost while idle is routine (e.g. the server or a load balancer closing a keep-alive),
+        // so counts as an idle close.  Only non-pipelined endpoints (HTTP) track outstanding requests.
+        if (!pipelined && outstandingBeforeInactive == 0) {
+          periodicStats().recordConnectionClosed(serviceType, DisconnectReason.IDLE);
+        } else {
+          periodicStats().recordUnexpectedDisconnect(serviceType);
+        }
+      }
       endpointContext.get().environment().eventBus().publish(
         new UnexpectedEndpointDisconnectedEvent(endpointContext.get(), outstandingBeforeInactive, connectedSince)
       );

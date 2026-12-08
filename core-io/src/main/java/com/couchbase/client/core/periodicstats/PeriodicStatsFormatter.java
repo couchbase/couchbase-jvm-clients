@@ -96,7 +96,7 @@ public final class PeriodicStatsFormatter {
       return svc;
     }
     return new ServiceStats(0, Collections.emptyMap(), null, null,
-      new Connections(0, 0, Collections.emptyMap(), 0, 0, type == ServiceType.KV ? null : 0L));
+      new Connections(0, Collections.emptyMap(), 0, 0, type == ServiceType.KV ? null : 0L));
   }
 
   private static void addWithSubWindows(
@@ -145,11 +145,11 @@ public final class PeriodicStatsFormatter {
     }
 
     Connections conn = svc.connections();
-    sb.append(SEP).append("conn");
-    sb.append(" attempts=").append(count(conn.attempts()));
+    sb.append(SEP).append("connect");
     sb.append(" ok=").append(count(conn.ok()));
     sb.append(" fail=").append(withBreakdown(conn.failureCount(), conn.failures()));
-    sb.append(" dropped=").append(count(conn.dropped()));
+    sb.append(SEP).append("disconnect");
+    sb.append(" unexpected=").append(count(conn.unexpected()));
     sb.append(" closed=").append(count(conn.closed()));
     if (conn.closedIdle() != null) {
       sb.append("(idle=").append(count(conn.closedIdle())).append(')');
