@@ -36,6 +36,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 
 @Stability.Internal
 public final class PeriodicStatsFormatter {
@@ -65,16 +66,18 @@ public final class PeriodicStatsFormatter {
       if (lines.isEmpty()) {
         summary += issues;
       }
-      addWithSubWindows(lines, summary, breakdown, s, zone,
-        (sub, sb) -> sb.append(service(type.id(), subService(sub, type), kv, false, zone)));
+      // In a breakdown, each service line is followed by a `req` line.
+      addWithSubWindows(lines, summary, req(pad(""), s.services().get(type)), breakdown, s, zone,
+        (sub, sb) -> sb.append(service(type.id(), subService(sub, type), kv, false, zone)),
+        sub -> req(pad(type.id()), subService(sub, type)));
     }
 
     String net = net(s.net());
     if (lines.isEmpty()) {
       net += issues;
     }
-    addWithSubWindows(lines, net, breakdown, s, zone, (sub, sb) -> sb.append(net(sub.net())));
-    addWithSubWindows(lines, sys(s.sys(), true, zone), breakdown, s, zone, (sub, sb) -> sb.append(sys(sub.sys(), false, zone)));
+    addWithSubWindows(lines, net, null, breakdown, s, zone, (sub, sb) -> sb.append(net(sub.net())), null);
+    addWithSubWindows(lines, sys(s.sys(), true, zone), null, breakdown, s, zone, (sub, sb) -> sb.append(sys(sub.sys(), false, zone)), null);
 
     return lines;
   }
@@ -96,20 +99,26 @@ public final class PeriodicStatsFormatter {
       return svc;
     }
     return new ServiceStats(0, Collections.emptyMap(), null, null,
-      new Connections(0, Collections.emptyMap(), 0, 0, type == ServiceType.KV ? null : 0L));
+      new Connections(0, Collections.emptyMap(), 0, 0, type == ServiceType.KV ? null : 0L), Collections.emptyMap());
   }
 
   private static void addWithSubWindows(
     List<String> lines,
     String summary,
+    // Extra lines, shown only in a breakdown, after the summary and after each sub-window line.  Null to skip.
+    @Nullable String summaryExtra,
     boolean breakdown,
     PeriodicStatsSnapshot s,
     ZoneId zone,
-    BiConsumer<PeriodicStatsSnapshot, StringBuilder> subFormatter
+    BiConsumer<PeriodicStatsSnapshot, StringBuilder> subFormatter,
+    @Nullable Function<PeriodicStatsSnapshot, @Nullable String> subExtra
   ) {
     lines.add(summary);
     if (!breakdown) {
       return;
+    }
+    if (summaryExtra != null) {
+      lines.add(summaryExtra);
     }
     boolean showSeconds = s.subWindows().stream()
       .anyMatch(sub -> sub.start().getEpochSecond() % 60 != 0 || sub.duration().getSeconds() % 60 != 0);
@@ -119,7 +128,21 @@ public final class PeriodicStatsFormatter {
       StringBuilder sb = new StringBuilder(SUB_WINDOW_PREFIX).append(timeFormat.format(sub.start())).append(' ');
       subFormatter.accept(sub, sb);
       lines.add(sb.toString());
+      String extra = subExtra == null ? null : subExtra.apply(sub);
+      if (extra != null) {
+        lines.add(SUB_WINDOW_PREFIX + timeFormat.format(sub.start()) + ' ' + extra);
+      }
     }
+  }
+
+  // E.g. `req max ms sdk=0.4 conn=0 io_wait=15000 ... srv=- retry=0 user=2000`.  Null if there's no data.
+  private static @Nullable String req(String prefix, @Nullable ServiceStats svc) {
+    if (svc == null || svc.reqMax().isEmpty()) {
+      return null;
+    }
+    StringBuilder sb = new StringBuilder(prefix).append("req max ms");
+    svc.reqMax().forEach((phase, max) -> sb.append(' ').append(phase).append('=').append(max == null ? "-" : ms(max)));
+    return sb.toString();
   }
 
   private static String service(String label, ServiceStats svc, boolean showServer, boolean detailed, ZoneId zone) {

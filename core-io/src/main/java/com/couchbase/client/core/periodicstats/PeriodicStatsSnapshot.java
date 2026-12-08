@@ -137,14 +137,18 @@ public final class PeriodicStatsSnapshot {
     private final @Nullable Latency client;
     private final @Nullable Latency server;
     private final Connections connections;
+    private final Map<String, @Nullable Duration> reqMax;
 
     // errors: by error name (RFC name where one exists), unexpected errors only.  client: null if no ops.  server: null if none reported.
-    public ServiceStats(long ops, Map<String, Long> errors, @Nullable Latency client, @Nullable Latency server, Connections connections) {
+    // reqMax: max time per request phase, by RFC name, in output order.  Null value = not reported (`-`).  Empty if no data.
+    public ServiceStats(long ops, Map<String, Long> errors, @Nullable Latency client, @Nullable Latency server, Connections connections,
+                        Map<String, @Nullable Duration> reqMax) {
       this.ops = ops;
       this.errors = Collections.unmodifiableMap(new LinkedHashMap<>(errors));
       this.client = client;
       this.server = server;
       this.connections = requireNonNull(connections);
+      this.reqMax = Collections.unmodifiableMap(new LinkedHashMap<>(reqMax));
     }
 
     public long ops() {
@@ -176,6 +180,10 @@ public final class PeriodicStatsSnapshot {
       return connections;
     }
 
+    public Map<String, @Nullable Duration> reqMax() {
+      return reqMax;
+    }
+
     Map<String, Object> exportAsMap() {
       Map<String, Object> m = new LinkedHashMap<>();
       m.put("ops", ops);
@@ -184,6 +192,11 @@ public final class PeriodicStatsSnapshot {
       putIfNotNull(m, "server_us", server == null ? null : server.exportAsMap());
       m.put("connect", connections.exportConnectAsMap());
       m.put("disconnect", connections.exportDisconnectAsMap());
+      if (!reqMax.isEmpty()) {
+        Map<String, Object> req = new LinkedHashMap<>();
+        reqMax.forEach((phase, max) -> putIfNotNull(req, phase, max == null ? null : micros(max)));
+        m.put("req_max_us", req);
+      }
       return m;
     }
   }
