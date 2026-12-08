@@ -92,6 +92,7 @@ class QueryIndexManagerSpec extends ScalaIntegrationTest {
       .getAllIndexes(config.bucketname)
       .get
       .foreach(index => {
+        // A recently dropped index can still be listed, so tolerate its absence.
         index.scopeName match {
           case Some(_) =>
             // collection-level index
@@ -99,15 +100,25 @@ class QueryIndexManagerSpec extends ScalaIntegrationTest {
               .dropIndex(
                 index.bucketName,
                 index.name,
+                ignoreIfNotExists = true,
                 scopeName = index.scopeName,
                 collectionName = Some(index.keyspaceId)
               )
               .get
           case _ =>
             // bucket-level index
-            cluster.queryIndexes.dropIndex(index.keyspaceId, index.name).get
+            cluster.queryIndexes
+              .dropIndex(index.keyspaceId, index.name, ignoreIfNotExists = true)
+              .get
         }
       })
+
+    waitUntilNoIndexes()
+  }
+
+  /** Dropped indexes can briefly remain visible, so poll instead of asserting once. */
+  private def waitUntilNoIndexes(): Unit = {
+    Util.waitUntilCondition(() => cluster.queryIndexes.getAllIndexes(config.bucketname).get.isEmpty)
   }
 
   def createPrimaryIndex(
@@ -289,7 +300,7 @@ class QueryIndexManagerSpec extends ScalaIntegrationTest {
 
     cluster.queryIndexes.dropPrimaryIndex(config.bucketname()).get
 
-    assert(cluster.queryIndexes.getAllIndexes(config.bucketname()).get.isEmpty)
+    waitUntilNoIndexes()
   }
 
   @IgnoreWhen(isProtostellarWillWorkLater = true) // Needs query error handling
@@ -309,7 +320,7 @@ class QueryIndexManagerSpec extends ScalaIntegrationTest {
 
     cluster.queryIndexes.dropIndex(config.bucketname(), "foo").get
 
-    assert(cluster.queryIndexes.getAllIndexes(config.bucketname()).get.isEmpty)
+    waitUntilNoIndexes()
   }
 
   @Test
@@ -320,11 +331,7 @@ class QueryIndexManagerSpec extends ScalaIntegrationTest {
 
     cluster.queryIndexes.dropIndex(config.bucketname(), "namedPrimary").get
 
-    assertNoIndexesPresent()
-  }
-
-  private def assertNoIndexesPresent(): Unit = {
-    assert(cluster.queryIndexes.getAllIndexes(config.bucketname).get.isEmpty)
+    waitUntilNoIndexes()
   }
 
   @Test
@@ -517,7 +524,7 @@ class QueryIndexManagerSpec extends ScalaIntegrationTest {
       )
       .get
 
-    assert(cluster.queryIndexes.getAllIndexes(config.bucketname()).get.isEmpty)
+    waitUntilNoIndexes()
   }
 
   @IgnoreWhen(clusterVersionIsBelow = RequireMB50132)
