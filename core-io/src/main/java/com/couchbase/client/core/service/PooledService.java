@@ -22,6 +22,7 @@ import com.couchbase.client.core.cnc.events.service.ServiceDisconnectInitiatedEv
 import com.couchbase.client.core.cnc.events.service.ServiceStateChangedEvent;
 import com.couchbase.client.core.diagnostics.EndpointDiagnostics;
 import com.couchbase.client.core.diagnostics.InternalEndpointDiagnostics;
+import com.couchbase.client.core.endpoint.DisconnectReason;
 import com.couchbase.client.core.endpoint.Endpoint;
 import com.couchbase.client.core.endpoint.EndpointContext;
 import com.couchbase.client.core.endpoint.EndpointState;
@@ -226,8 +227,8 @@ abstract class PooledService implements Service {
       if (receivedDisconnect || idleTooLong) {
         this.endpoints.remove(endpoint);
         endpointStates.deregister(endpoint);
-        if (!receivedDisconnect) {
-          endpoint.disconnect();
+        if (idleTooLong) {
+          endpoint.disconnect(DisconnectReason.IDLE);
         }
         publishIdleEndpointRemovedEvent(endpoint, actualIdleTime);
       }
