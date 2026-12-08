@@ -68,7 +68,7 @@ public class LoggingEventConsumer implements Consumer<Event> {
   public void accept(final Event event) {
     Event.Severity severity = event.severity();
 
-    if (severity == Event.Severity.TRACING) {
+    if (severity == Event.Severity.TRACING || !event.logged()) {
       return;
     }
 
