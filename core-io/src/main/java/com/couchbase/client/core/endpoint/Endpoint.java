@@ -52,6 +52,11 @@ public interface Endpoint extends Stateful<EndpointState> {
    */
   void disconnect();
 
+  @Stability.Internal
+  default void disconnect(DisconnectReason reason) {
+    disconnect();
+  }
+
   /**
    * Sends the request into this {@link Endpoint}.
    *

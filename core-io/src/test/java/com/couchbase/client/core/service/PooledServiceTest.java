@@ -21,6 +21,7 @@ import com.couchbase.client.core.CoreContext;
 import com.couchbase.client.core.cnc.events.service.ServiceConnectInitiatedEvent;
 import com.couchbase.client.core.cnc.events.service.ServiceDisconnectInitiatedEvent;
 import com.couchbase.client.core.cnc.events.service.ServiceStateChangedEvent;
+import com.couchbase.client.core.endpoint.DisconnectReason;
 import com.couchbase.client.core.endpoint.Endpoint;
 import com.couchbase.client.core.endpoint.EndpointState;
 import com.couchbase.client.core.env.Authenticator;
@@ -48,6 +49,7 @@ import java.util.function.Supplier;
 import static com.couchbase.client.core.util.MockUtil.mockCore;
 import static com.couchbase.client.test.Util.waitUntilCondition;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -487,8 +489,8 @@ class PooledServiceTest {
 
     Thread.sleep(600);
 
-    verify(mock1, times(1)).disconnect();
-    verify(mock2, never()).disconnect();
+    verify(mock1, times(1)).disconnect(DisconnectReason.IDLE);
+    verify(mock2, never()).disconnect(any(DisconnectReason.class));
   }
 
   /**
@@ -596,7 +598,7 @@ class PooledServiceTest {
 
     Thread.sleep(300);
 
-    verify(mock1, never()).disconnect();
+    verify(mock1, never()).disconnect(any(DisconnectReason.class));
   }
 
   @Disabled @Flaky // JVMCBC-1023: Intermittently see complaints of "'send' is a *void method* and it *cannot* be stubbed with a *return value*!"
