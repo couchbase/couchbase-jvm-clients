@@ -413,6 +413,11 @@ abstract class PooledService implements Service {
   }
 
   @Override
+  public Stream<Endpoint> endpoints() {
+    return Stream.concat(endpoints.stream(), reservedEndpoints.stream());
+  }
+
+  @Override
   public Stream<InternalEndpointDiagnostics> internalDiagnostics() {
     return Stream
       .concat(endpoints.stream(), reservedEndpoints.stream())
