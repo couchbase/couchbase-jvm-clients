@@ -167,7 +167,7 @@ public final class PeriodicStatsFormatter {
     sb.append("inflight max=").append(count(net.inflightMax()))
       .append("(retry_wait=").append(count(net.retryWaitMax()))
       .append(" io_queued=").append(count(net.ioQueuedMax())).append(')');
-    sb.append(SEP).append("out_buf max=").append(bytes(net.outBufMaxBytes()));
+    sb.append(SEP).append("write_buf max=").append(bytes(net.writeBufMaxBytes()));
     sb.append(SEP).append("sched_lag max=").append(duration(net.schedLagMax()));
     return sb.toString();
   }

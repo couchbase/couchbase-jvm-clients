@@ -21,6 +21,7 @@ import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.cnc.EventBus;
 import com.couchbase.client.core.cnc.events.metrics.PeriodicStatsEvent;
 import com.couchbase.client.core.endpoint.DisconnectReason;
+import com.couchbase.client.core.endpoint.Endpoint;
 import com.couchbase.client.core.env.PeriodicStatsConfig;
 import com.couchbase.client.core.msg.Request;
 import com.couchbase.client.core.retry.RetryReason;
@@ -104,6 +105,11 @@ public class PeriodicStatsCollector {
   private long nextSampleDueNanos;
   // Largest scheduling lag seen by the tick or sampler in the current sub-window.
   private long schedLagMaxNanos;
+  // Largest total of bytes waiting to be written, across all connections, seen by the sampler in the current sub-window.
+  private long writeBufMaxBytes;
+  // Largest values of `inflight` and `retryWait` seen by the sampler in the current sub-window.
+  private long inflightMax;
+  private long retryWaitMax;
   private long subWindowNanos;
   private @Nullable SysRecorder sys;
 
@@ -331,6 +337,25 @@ public class PeriodicStatsCollector {
     if (sys != null) {
       sys.sample();
     }
+    sampleWriteBuf();
+    // LongAdder.sum() isn't atomic, so may be briefly off under concurrent updates; fine for a peak.
+    inflightMax = Math.max(inflightMax, inflight.sum());
+    retryWaitMax = Math.max(retryWaitMax, retryWait.sum());
+  }
+
+  // Called with `this` held.
+  private void sampleWriteBuf() {
+    CoreContext ctx = coreContext;
+    if (ctx == null) {
+      return;
+    }
+    try {
+      long total = ctx.core().endpoints().mapToLong(Endpoint::pendingWriteBytes).sum();
+      writeBufMaxBytes = Math.max(writeBufMaxBytes, total);
+    } catch (RuntimeException e) {
+      // E.g. the Core is still being constructed.
+      logger.debug("Failed to sample pending write bytes for periodic stats", e);
+    }
   }
 
   private synchronized void tickInternal() {
@@ -362,6 +387,12 @@ public class PeriodicStatsCollector {
   private Window harvest(Instant start, Instant end) {
     Duration schedLag = Duration.ofNanos(schedLagMaxNanos);
     schedLagMaxNanos = 0;
+    long writeBuf = writeBufMaxBytes;
+    writeBufMaxBytes = 0;
+    long inflightPeak = inflightMax;
+    inflightMax = 0;
+    long retryWaitPeak = retryWaitMax;
+    retryWaitMax = 0;
     Map<ServiceType, Window.ServiceOps> ops = new EnumMap<>(ServiceType.class);
     for (int i = 0; i < SERVICE_TYPES.length; i++) {
       ServiceOperationRecorder recorder = operations.get(i);
@@ -385,7 +416,7 @@ public class PeriodicStatsCollector {
         retriesByReason.put(RETRY_REASONS[i].name(), n);
       }
     }
-    return new Window(start, end, schedLag, ops, conns, retriesByReason, sys == null ? Window.SysData.NONE : sys.harvest());
+    return new Window(start, end, schedLag, writeBuf, inflightPeak, retryWaitPeak, ops, conns, retriesByReason, sys == null ? Window.SysData.NONE : sys.harvest());
   }
 
   // Called with `this` held.

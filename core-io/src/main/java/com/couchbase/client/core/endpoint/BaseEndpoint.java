@@ -37,6 +37,7 @@ import com.couchbase.client.core.deps.io.netty.channel.Channel;
 import com.couchbase.client.core.deps.io.netty.channel.ChannelFuture;
 import com.couchbase.client.core.deps.io.netty.channel.ChannelFutureListener;
 import com.couchbase.client.core.deps.io.netty.channel.ChannelInitializer;
+import com.couchbase.client.core.deps.io.netty.channel.ChannelOutboundBuffer;
 import com.couchbase.client.core.deps.io.netty.channel.ChannelOption;
 import com.couchbase.client.core.deps.io.netty.channel.ChannelPipeline;
 import com.couchbase.client.core.deps.io.netty.channel.WriteBufferWaterMark;
@@ -805,6 +806,17 @@ public abstract class BaseEndpoint implements Endpoint {
   @Override
   public long outstandingRequests() {
     return outstandingRequests.get();
+  }
+
+  // Bytes written to the channel but not yet flushed to the socket.  Read off the event loop: the total is volatile.
+  @Override
+  public long pendingWriteBytes() {
+    Channel ch = channel;
+    if (ch == null) {
+      return 0;
+    }
+    ChannelOutboundBuffer buffer = ch.unsafe().outboundBuffer();
+    return buffer == null ? 0 : buffer.totalPendingWriteBytes();
   }
 
   @Override
