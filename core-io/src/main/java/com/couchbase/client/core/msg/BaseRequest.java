@@ -16,6 +16,7 @@
 
 package com.couchbase.client.core.msg;
 
+import com.couchbase.client.core.Core;
 import com.couchbase.client.core.CoreContext;
 import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.cnc.RequestSpan;
@@ -28,6 +29,8 @@ import com.couchbase.client.core.error.UnambiguousTimeoutException;
 import com.couchbase.client.core.error.context.CancellationErrorContext;
 import com.couchbase.client.core.periodicstats.PeriodicStatsCollector;
 import com.couchbase.client.core.retry.RetryStrategy;
+
+import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.util.Map;
@@ -192,7 +195,11 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
     if (STATE_UPDATER.compareAndSet(this, State.INCOMPLETE, State.SUCCEEDED)) {
       cancelTimeoutRegistration();
       releaseInflight();
+      ctx.enterPhase(RequestContext.Phase.DONE);
+      PeriodicStatsCollector periodicStats = periodicStatsIfEnabled();
+      long start = periodicStats == null ? 0 : System.nanoTime();
       response.complete(result);
+      recordCallback(periodicStats, start);
     }
   }
 
@@ -201,7 +208,11 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
     if (STATE_UPDATER.compareAndSet(this, State.INCOMPLETE, State.FAILED)) {
       cancelTimeoutRegistration();
       releaseInflight();
+      ctx.enterPhase(RequestContext.Phase.DONE);
+      PeriodicStatsCollector periodicStats = periodicStatsIfEnabled();
+      long start = periodicStats == null ? 0 : System.nanoTime();
       response.completeExceptionally(error);
+      recordCallback(periodicStats, start);
     }
   }
 
@@ -210,6 +221,7 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
     if (STATE_UPDATER.compareAndSet(this, State.INCOMPLETE, State.CANCELLED)) {
       cancelTimeoutRegistration();
       releaseInflight();
+      ctx.enterPhase(RequestContext.Phase.DONE);
 
       cancellationReason = reason;
       final Throwable exception;
@@ -225,7 +237,28 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
         exception = new RequestCanceledException(msg, reason, ctx);
       }
       context().core().appTelemetryCollector().increment(this, appTelemetryCounterType);
-      response.completeExceptionally(exceptionTranslator.apply(exception));
+      Throwable translated = exceptionTranslator.apply(exception);
+      PeriodicStatsCollector periodicStats = periodicStatsIfEnabled();
+      long start = periodicStats == null ? 0 : System.nanoTime();
+      response.completeExceptionally(translated);
+      recordCallback(periodicStats, start);
+    }
+  }
+
+  private @Nullable PeriodicStatsCollector periodicStatsIfEnabled() {
+    Core core = ctx.core();
+    if (core == null) {
+      return null;
+    }
+    PeriodicStatsCollector periodicStats = core.coreResources().periodicStats();
+    return periodicStats.enabled() ? periodicStats : null;
+  }
+
+  // Completing the response runs the callbacks attached to it, on this thread: the SDK's (e.g. logicallyComplete) and,
+  // unless it hops threads, the application's.  Timing it shows application code holding up SDK threads.
+  private void recordCallback(@Nullable PeriodicStatsCollector periodicStats, long start) {
+    if (periodicStats != null) {
+      periodicStats.recordCallback(this, System.nanoTime() - start);
     }
   }
 

@@ -291,12 +291,21 @@ final class Window {
     final Map<String, Long> errors;
     final @Nullable LatencyData client;
     final @Nullable LatencyData server;
+    // Time spent completing requests' futures, which runs callbacks attached to them (incl. the application's).
+    final @Nullable LatencyData callback;
 
-    ServiceOps(long ops, Map<String, Long> errors, @Nullable LatencyData client, @Nullable LatencyData server) {
+    ServiceOps(
+      long ops,
+      Map<String, Long> errors,
+      @Nullable LatencyData client,
+      @Nullable LatencyData server,
+      @Nullable LatencyData callback
+    ) {
       this.ops = ops;
       this.errors = Collections.unmodifiableMap(new HashMap<>(errors));
       this.client = client;
       this.server = server;
+      this.callback = callback;
     }
 
     static ServiceOps merge(List<ServiceOps> list) {
@@ -306,7 +315,13 @@ final class Window {
         ops += o.ops;
         o.errors.forEach((name, n) -> errors.merge(name, n, Long::sum));
       }
-      return new ServiceOps(ops, errors, LatencyData.merge(list, o -> o.client), LatencyData.merge(list, o -> o.server));
+      return new ServiceOps(
+        ops,
+        errors,
+        LatencyData.merge(list, o -> o.client),
+        LatencyData.merge(list, o -> o.server),
+        LatencyData.merge(list, o -> o.callback)
+      );
     }
 
   }
