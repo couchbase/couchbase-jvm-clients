@@ -136,8 +136,10 @@ public class Timer {
     }
 
     outstandingForRetry.incrementAndGet();
+    core.coreResources().periodicStats().retryWaitStarted();
     if (scheduleRequestTask(new RetryTask(core, request), runAfter) == null) {
       outstandingForRetry.decrementAndGet();
+      core.coreResources().periodicStats().retryWaitEnded();
     }
   }
 
@@ -298,6 +300,7 @@ public class Timer {
     @Override
     public void run() {
       outstandingForRetry.decrementAndGet();
+      core.coreResources().periodicStats().retryWaitEnded();
       if (!request.completed()) {
         core.send(request, false);
       }
