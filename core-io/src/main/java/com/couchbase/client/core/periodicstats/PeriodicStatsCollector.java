@@ -152,7 +152,9 @@ public class PeriodicStatsCollector {
           errorName = info.name;
         }
       }
-      operationRecorder(type).record(errorName, TimeUnit.NANOSECONDS.toMicros(latencyNanos), serverMicros);
+      ServiceOperationRecorder recorder = operationRecorder(type);
+      recorder.record(errorName, TimeUnit.NANOSECONDS.toMicros(latencyNanos), serverMicros);
+      recorder.recordPhases(request.context());
     } catch (RuntimeException e) {
       logger.debug("Failed to record operation for periodic stats", e);
     }

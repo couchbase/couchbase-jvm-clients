@@ -17,9 +17,13 @@
 package com.couchbase.client.core.periodicstats;
 
 import com.couchbase.client.core.annotation.Stability;
+import com.couchbase.client.core.msg.RequestContext;
+import com.couchbase.client.core.msg.RequestContext.Phase;
 import com.couchbase.client.core.deps.org.HdrHistogram.Histogram;
 import com.couchbase.client.core.deps.org.HdrHistogram.Recorder;
 import com.couchbase.client.core.periodicstats.Window.LatencyData;
+import com.couchbase.client.core.periodicstats.Window.ReqPhase;
+import com.couchbase.client.core.periodicstats.Window.ReqPhases;
 import com.couchbase.client.core.periodicstats.Window.ServiceOps;
 import org.jspecify.annotations.Nullable;
 
@@ -27,6 +31,8 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAdder;
 
@@ -51,6 +57,9 @@ final class ServiceOperationRecorder {
   private final @Nullable LatencyRecorder server;
   // Records callback time (see Window.ServiceOps.callback).  Every request, not just counted operations.
   private final LatencyRecorder callback = new LatencyRecorder(true);
+  // Max nanos per Window.ReqPhase.  Reset by harvest().
+  private final AtomicLongArray reqPhaseMaxNanos = new AtomicLongArray(ReqPhase.VALUES.length);
+  private final boolean srvReported;
 
   // Only touched by harvest().
   private long opsHarvested;
@@ -58,6 +67,7 @@ final class ServiceOperationRecorder {
 
   ServiceOperationRecorder(boolean recordServerLatency) {
     this.server = recordServerLatency ? new LatencyRecorder(false) : null;
+    this.srvReported = recordServerLatency;
   }
 
   // errorName: null if the operation succeeded, or failed with an error that isn't counted.
@@ -70,6 +80,33 @@ final class ServiceOperationRecorder {
     client.record(latencyMicros);
     if (server != null && serverMicros > 0) {
       server.record(serverMicros);
+    }
+  }
+
+  // Phases are final by now: the request has completed (RequestContext.Phase.DONE).
+  void recordPhases(RequestContext ctx) {
+    long net = ctx.phaseNanos(Phase.NETWORK);
+    if (srvReported) {
+      // Per request, before the max.  Server duration is in micros, and can slightly exceed what we measured.
+      long srv = Math.min(net, TimeUnit.MICROSECONDS.toNanos(ctx.totalServerLatency()));
+      net -= srv;
+      recordMax(ReqPhase.SRV, srv);
+    }
+    recordMax(ReqPhase.SDK, ctx.phaseNanos(Phase.SDK));
+    recordMax(ReqPhase.CONN, ctx.phaseNanos(Phase.CONN));
+    recordMax(ReqPhase.IO_WAIT, ctx.phaseNanos(Phase.IO_WAIT));
+    recordMax(ReqPhase.COMPRESS, ctx.phaseNanos(Phase.COMPRESS));
+    recordMax(ReqPhase.OUT, ctx.phaseNanos(Phase.OUTBOUND));
+    recordMax(ReqPhase.NET, net);
+    recordMax(ReqPhase.RETRY, ctx.phaseNanos(Phase.RETRY_WAIT));
+  }
+
+  // Usually just a read: only CASes on a new max.
+  private void recordMax(ReqPhase phase, long nanos) {
+    int i = phase.ordinal();
+    long current = reqPhaseMaxNanos.get(i);
+    while (nanos > current && !reqPhaseMaxNanos.compareAndSet(i, current, nanos)) {
+      current = reqPhaseMaxNanos.get(i);
     }
   }
 
@@ -98,11 +135,24 @@ final class ServiceOperationRecorder {
     LatencyData clientData = client.harvest();
     LatencyData serverData = server == null ? null : server.harvest();
     LatencyData callbackData = callback.harvest();
+    ReqPhases reqPhases = harvestReqPhases();
 
-    if (opsDelta == 0 && errorsDelta.isEmpty() && clientData == null && serverData == null && callbackData == null) {
+    if (opsDelta == 0 && errorsDelta.isEmpty() && clientData == null && serverData == null && callbackData == null
+      && reqPhases == null) {
       return null;
     }
-    return new ServiceOps(opsDelta, errorsDelta, clientData, serverData, callbackData);
+    return new ServiceOps(opsDelta, errorsDelta, clientData, serverData, callbackData, reqPhases);
+  }
+
+  // Null if no phase time was recorded since the last harvest.
+  private @Nullable ReqPhases harvestReqPhases() {
+    long[] maxNanos = new long[ReqPhase.VALUES.length];
+    boolean any = false;
+    for (int i = 0; i < maxNanos.length; i++) {
+      maxNanos[i] = reqPhaseMaxNanos.getAndSet(i, 0);
+      any |= maxNanos[i] != 0;
+    }
+    return any ? new ReqPhases(maxNanos, srvReported) : null;
   }
 
   // Essentially an HdrHistogram Recorder, customised to our needs.
