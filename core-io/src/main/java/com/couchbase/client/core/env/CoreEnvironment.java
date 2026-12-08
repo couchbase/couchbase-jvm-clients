@@ -118,6 +118,7 @@ public class CoreEnvironment implements ReactorOps, AutoCloseable {
   private final OrphanReporterConfig orphanReporterConfig;
   private final ThresholdLoggingTracerConfig thresholdLoggingTracerConfig;
   private final LoggingMeterConfig loggingMeterConfig;
+  private final PeriodicStatsConfig periodicStatsConfig;
   private final OwnedOrExternal<RequestTracer> requestTracer;
   private final OwnedOrExternal<Meter> meter;
   private final LoggerConfig loggerConfig;
@@ -184,6 +185,7 @@ public class CoreEnvironment implements ReactorOps, AutoCloseable {
     this.orphanReporterConfig = builder.orphanReporterConfig.build();
     this.thresholdLoggingTracerConfig = builder.thresholdLoggingTracerConfig.build();
     this.loggingMeterConfig = builder.loggingMeterConfig.build();
+    this.periodicStatsConfig = builder.periodicStatsConfig.build();
     this.appliedProfiles = builder.appliedProfiles;
     // This is expected to be non-null in all production deployments, as we need at least the list of supported extensions,
     // but cannot assert it here due to affecting too many core tests, and potentially end users of this class.
@@ -458,6 +460,14 @@ public class CoreEnvironment implements ReactorOps, AutoCloseable {
   }
 
   /**
+   * Returns the periodic stats config.
+   */
+  @Stability.Volatile
+  public PeriodicStatsConfig periodicStatsConfig() {
+    return periodicStatsConfig;
+  }
+
+  /**
    * Returns the maximum number of requests allowed in retry, before no more ops are allowed and canceled.
    */
   public long maxNumRequestsInRetry() {
@@ -630,6 +640,7 @@ public class CoreEnvironment implements ReactorOps, AutoCloseable {
     input.put("orphanReporterConfig", orphanReporterConfig.exportAsMap());
     input.put("thresholdLoggingTracerConfig", thresholdLoggingTracerConfig.exportAsMap());
     input.put("loggingMeterConfig", loggingMeterConfig.exportAsMap());
+    input.put("periodicStatsConfig", periodicStatsConfig.exportAsMap());
 
     input.put("retryStrategy", retryStrategy.getClass().getSimpleName());
     input.put("requestTracer", requestTracer.get().toString());
@@ -673,6 +684,7 @@ public class CoreEnvironment implements ReactorOps, AutoCloseable {
     private OrphanReporterConfig.Builder orphanReporterConfig = new OrphanReporterConfig.Builder();
     private ThresholdLoggingTracerConfig.Builder thresholdLoggingTracerConfig = new ThresholdLoggingTracerConfig.Builder();
     private LoggingMeterConfig.Builder loggingMeterConfig = new LoggingMeterConfig.Builder();
+    private final PeriodicStatsConfig.Builder periodicStatsConfig = new PeriodicStatsConfig.Builder();
     private OwnedOrExternal<EventBus> eventBus = null;
     private OwnedOrExternal<Scheduler> scheduler = null;
     private Supplier<Scheduler> userScheduler = null;
@@ -837,6 +849,18 @@ public class CoreEnvironment implements ReactorOps, AutoCloseable {
      */
     public SELF loggingMeterConfig(final Consumer<LoggingMeterConfig.Builder> builderConsumer) {
       notNull(builderConsumer, "BuilderConsumer").accept(this.loggingMeterConfig);
+      return self();
+    }
+
+    /**
+     * Passes the {@link PeriodicStatsConfig.Builder} to the provided consumer.
+     *
+     * @param builderConsumer configures the builder.
+     * @return this {@link Builder} for chaining purposes.
+     */
+    @Stability.Volatile
+    public SELF periodicStatsConfig(final Consumer<PeriodicStatsConfig.Builder> builderConsumer) {
+      notNull(builderConsumer, "BuilderConsumer").accept(this.periodicStatsConfig);
       return self();
     }
 

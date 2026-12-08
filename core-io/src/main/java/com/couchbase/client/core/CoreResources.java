@@ -21,6 +21,7 @@ import com.couchbase.client.core.cnc.RequestTracer;
 import com.couchbase.client.core.cnc.metrics.AbstractMeter;
 import com.couchbase.client.core.cnc.tracing.RequestTracerAndDecorator;
 import com.couchbase.client.core.cnc.tracing.TracingDecorator;
+import com.couchbase.client.core.periodicstats.PeriodicStatsCollector;
 
 import static java.util.Objects.requireNonNull;
 
@@ -38,12 +39,18 @@ public class CoreResources {
   private final TracingDecorator td;
   private final RequestTracerAndDecorator tracerAndDecorator;
   private final AbstractMeter meter;
+  private final PeriodicStatsCollector periodicStats;
 
   public CoreResources(RequestTracer tracer, TracingDecorator td, AbstractMeter meter) {
+    this(tracer, td, meter, PeriodicStatsCollector.disabled());
+  }
+
+  public CoreResources(RequestTracer tracer, TracingDecorator td, AbstractMeter meter, PeriodicStatsCollector periodicStats) {
     this.tracer = requireNonNull(tracer);
     this.td = requireNonNull(td);
     this.tracerAndDecorator = new RequestTracerAndDecorator(tracer, td);
     this.meter = requireNonNull(meter);
+    this.periodicStats = requireNonNull(periodicStats);
   }
 
   public RequestTracer requestTracer() {
@@ -60,5 +67,17 @@ public class CoreResources {
 
   public AbstractMeter meter() {
     return meter;
+  }
+
+  public PeriodicStatsCollector periodicStats() {
+    return periodicStats;
+  }
+
+  public void start(CoreContext coreContext) {
+    periodicStats.start(coreContext);
+  }
+
+  public void stop() {
+    periodicStats.stop();
   }
 }
