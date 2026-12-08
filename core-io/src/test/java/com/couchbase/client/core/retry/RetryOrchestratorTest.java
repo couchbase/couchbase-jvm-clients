@@ -108,7 +108,7 @@ class RetryOrchestratorTest {
     when(request.retryStrategy()).thenReturn(retryStrategy);
     when(request.absoluteTimeout()).thenReturn(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2500));
 
-    Core core = mock(Core.class);
+    Core core = mockCore();
     CoreEnvironment env = mock(CoreEnvironment.class);
     SimpleEventBus eventBus = new SimpleEventBus(true);
     when(env.timer()).thenReturn(timer);
@@ -123,7 +123,7 @@ class RetryOrchestratorTest {
       .incrementRetryAttempts(Duration.ofMillis(200), RetryReason.UNKNOWN);
     verify(request, never()).cancel(CancellationReason.noMoreRetries(RetryReason.UNKNOWN));
 
-    waitUntilCondition(() -> !Mockito.mockingDetails(core).getInvocations().isEmpty());
+    waitUntilCondition(() -> Mockito.mockingDetails(core).getInvocations().stream().anyMatch(i -> i.getMethod().getName().equals("send")));
 
     long end = System.nanoTime();
     verify(core, times(1)).send(request, false);
@@ -155,7 +155,7 @@ class RetryOrchestratorTest {
     when(request.retryStrategy()).thenReturn(retryStrategy);
     when(request.absoluteTimeout()).thenAnswer(invocationOnMock -> System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(10));
 
-    Core core = mock(Core.class);
+    Core core = mockCore();
     CoreEnvironment env = mock(CoreEnvironment.class);
     SimpleEventBus eventBus = new SimpleEventBus(true);
     when(env.timer()).thenReturn(timer);
@@ -170,7 +170,7 @@ class RetryOrchestratorTest {
       .incrementRetryAttempts((Duration.ofMillis(200)), RetryReason.UNKNOWN);
     verify(request, never()).cancel(CancellationReason.noMoreRetries(RetryReason.UNKNOWN));
 
-    waitUntilCondition(() -> !Mockito.mockingDetails(core).getInvocations().isEmpty());
+    waitUntilCondition(() -> Mockito.mockingDetails(core).getInvocations().stream().anyMatch(i -> i.getMethod().getName().equals("send")));
 
     long end = System.nanoTime();
     verify(core, times(1)).send(request, false);

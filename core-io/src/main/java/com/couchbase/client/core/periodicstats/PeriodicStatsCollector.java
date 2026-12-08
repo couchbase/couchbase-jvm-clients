@@ -43,6 +43,7 @@ import java.util.NoSuchElementException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Consumer;
 
 import static java.util.Objects.requireNonNull;
@@ -74,6 +75,16 @@ public class PeriodicStatsCollector {
 
   // Indexed by RetryReason ordinal.
   private final AtomicLongArray retries = new AtomicLongArray(RETRY_REASONS.length);
+
+  // Requests sent into this Core and not yet completed, including retries waiting on a backoff.  Counts requests, not
+  // user operations: SDK-internal requests (e.g. config fetches) and sub-requests (e.g. each replica read) are included.
+  private final LongAdder inflight = new LongAdder();
+
+  // Requests of this Core waiting on a retry backoff in the Timer.  Not Timer.outstandingForRetry, which is shared
+  // across Cores and also counts other Timer tasks (e.g. the HTTP pools' idle checks, always scheduled).
+  // Retries that back off without the Timer aren't counted.
+  // A request that completes during its backoff stays counted until its retry task fires.
+  private final LongAdder retryWait = new LongAdder();
 
   // All guarded by `this`.
   private boolean started;
@@ -148,6 +159,28 @@ public class PeriodicStatsCollector {
       return;
     }
     retries.incrementAndGet(reason.ordinal());
+  }
+
+  // From BaseRequest.  Paired: each request that starts ends exactly once.  Hot path.
+  public void inflightStarted() {
+    inflight.increment();
+  }
+
+  public void inflightEnded() {
+    inflight.decrement();
+  }
+
+  // From Timer.  Paired: each retry scheduled ends exactly once, when its task fires or if scheduling fails.
+  public void retryWaitStarted() {
+    if (enabled) {
+      retryWait.increment();
+    }
+  }
+
+  public void retryWaitEnded() {
+    if (enabled) {
+      retryWait.decrement();
+    }
   }
 
   // Connection lifecycle, from BaseEndpoint.
