@@ -63,6 +63,7 @@ import com.couchbase.client.core.io.IoContext;
 import com.couchbase.client.core.io.netty.TracingUtils;
 import com.couchbase.client.core.msg.CancellationReason;
 import com.couchbase.client.core.msg.Request;
+import com.couchbase.client.core.msg.RequestContext;
 import com.couchbase.client.core.msg.Response;
 import com.couchbase.client.core.msg.ResponseStatus;
 import com.couchbase.client.core.msg.kv.GetCollectionIdRequest;
@@ -312,11 +313,15 @@ public class KeyValueMessageHandler extends ChannelDuplexHandler {
   public void write(final ChannelHandlerContext ctx, final Object msg, final ChannelPromise promise) {
     if (msg instanceof KeyValueRequest) {
       KeyValueRequest<Response> request = (KeyValueRequest<Response>) msg;
+      request.context().enterPhase(RequestContext.Phase.SDK);
 
       int opaque = request.opaque();
       writtenRequests.put(opaque, request);
       try {
-        ctx.write(request.encode(ctx.alloc(), opaque, channelContext), promise);
+        ByteBuf encoded = request.encode(ctx.alloc(), opaque, channelContext);
+        // Before the write, as a failed write may synchronously start a retry.
+        request.context().enterPhase(RequestContext.Phase.OUTBOUND);
+        ctx.write(encoded, promise);
         writtenRequestDispatchTimings.put(opaque, (Long) System.nanoTime());
         if (request.requestSpan() != null) {
           RequestTracer tracer = endpointContext.coreResources().requestTracer();
@@ -520,7 +525,14 @@ public class KeyValueMessageHandler extends ChannelDuplexHandler {
    */
   private void decodeAndComplete(final KeyValueRequest<Response> request, final ByteBuf response) {
     try {
+      boolean snappy = MemcacheProtocol.Datatype.isSnappy(MemcacheProtocol.datatype(response));
+      if (snappy) {
+        request.context().enterPhase(RequestContext.Phase.COMPRESS);
+      }
       Response decoded = request.decode(response, channelContext);
+      if (snappy) {
+        request.context().enterPhase(RequestContext.Phase.SDK);
+      }
       request.succeed(decoded);
     } catch (Throwable t) {
       request.fail(new DecodingFailureException(t.getMessage(), t, new GenericRequestErrorContext(request)));

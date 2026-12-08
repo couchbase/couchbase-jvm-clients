@@ -43,6 +43,7 @@ import com.couchbase.client.core.io.netty.chunk.ChunkedMessageHandler;
 import com.couchbase.client.core.io.netty.kv.ChannelAttributes;
 import com.couchbase.client.core.msg.NonChunkedHttpRequest;
 import com.couchbase.client.core.msg.Request;
+import com.couchbase.client.core.msg.RequestContext;
 import com.couchbase.client.core.msg.Response;
 import com.couchbase.client.core.msg.ResponseStatus;
 import com.couchbase.client.core.retry.RetryOrchestrator;
@@ -159,10 +160,12 @@ public abstract class NonChunkedHttpMessageHandler extends ChannelDuplexHandler 
     if (msg instanceof NonChunkedHttpRequest) {
       try {
         currentRequest = (NonChunkedHttpRequest<Response>) msg;
+        currentRequest.context().enterPhase(RequestContext.Phase.SDK);
         FullHttpRequest encoded = ((NonChunkedHttpRequest<Response>) msg).encode();
         encoded.headers().set(HttpHeaderNames.HOST, remoteHost);
         encoded.headers().set(HttpHeaderNames.USER_AGENT, endpointContext.environment().userAgent().formattedLong());
         dispatchTimingStart = System.nanoTime();
+        currentRequest.context().enterPhase(RequestContext.Phase.OUTBOUND);
         if (currentRequest.requestSpan() != null) {
           RequestTracer tracer = endpointContext.coreResources().requestTracer();
           currentDispatchSpan = tracer.requestSpan(TracingIdentifiers.SPAN_DISPATCH, currentRequest.requestSpan());

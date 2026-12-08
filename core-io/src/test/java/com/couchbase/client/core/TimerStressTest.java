@@ -17,6 +17,10 @@
 package com.couchbase.client.core;
 
 import com.couchbase.client.core.cnc.apptelemetry.collector.AppTelemetryCollector;
+import com.couchbase.client.core.cnc.metrics.AbstractMeter;
+import com.couchbase.client.core.cnc.metrics.NoopMeter;
+import com.couchbase.client.core.cnc.tracing.NoopRequestTracer;
+import com.couchbase.client.core.cnc.tracing.TracingDecorator;
 import com.couchbase.client.core.env.CoreEnvironment;
 import com.couchbase.client.core.env.PasswordAuthenticator;
 import com.couchbase.client.core.env.TimerConfig;
@@ -411,6 +415,11 @@ class TimerStressTest {
   private static Core stubCore() {
     Core core = mock(Core.class, withSettings().stubOnly());
     when(core.appTelemetryCollector()).thenReturn(AppTelemetryCollector.NOOP);
+    when(core.coreResources()).thenReturn(new CoreResources(
+      NoopRequestTracer.INSTANCE,
+      new TracingDecorator(new ArrayList<>()),
+      new AbstractMeter(NoopMeter.INSTANCE, new ArrayList<>())
+    ));
     CoreEnvironment env = mock(CoreEnvironment.class, withSettings().stubOnly());
     CoreContext ctx = new CoreContext(core, 1, env, PasswordAuthenticator.create("username", "password"));
     when(core.context()).thenReturn(ctx);

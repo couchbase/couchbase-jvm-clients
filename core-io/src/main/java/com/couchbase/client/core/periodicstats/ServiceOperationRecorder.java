@@ -49,6 +49,8 @@ final class ServiceOperationRecorder {
   private final LatencyRecorder client = new LatencyRecorder(true);
   // Records server_duration (KV only).
   private final @Nullable LatencyRecorder server;
+  // Records callback time (see Window.ServiceOps.callback).  Every request, not just counted operations.
+  private final LatencyRecorder callback = new LatencyRecorder(true);
 
   // Only touched by harvest().
   private long opsHarvested;
@@ -71,6 +73,10 @@ final class ServiceOperationRecorder {
     }
   }
 
+  void recordCallback(long micros) {
+    callback.record(micros);
+  }
+
   // Havesting is done at the end of each subwindow.  Capture the metrics during this subwindow and reset
   // for the next.
   // Null if nothing happened since the last harvest.
@@ -91,11 +97,12 @@ final class ServiceOperationRecorder {
 
     LatencyData clientData = client.harvest();
     LatencyData serverData = server == null ? null : server.harvest();
+    LatencyData callbackData = callback.harvest();
 
-    if (opsDelta == 0 && errorsDelta.isEmpty() && clientData == null && serverData == null) {
+    if (opsDelta == 0 && errorsDelta.isEmpty() && clientData == null && serverData == null && callbackData == null) {
       return null;
     }
-    return new ServiceOps(opsDelta, errorsDelta, clientData, serverData);
+    return new ServiceOps(opsDelta, errorsDelta, clientData, serverData, callbackData);
   }
 
   // Essentially an HdrHistogram Recorder, customised to our needs.

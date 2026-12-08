@@ -40,6 +40,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicLongFieldUpdater;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.couchbase.client.core.logging.RedactableArgument.redactMeta;
@@ -130,6 +131,85 @@ public class RequestContext extends CoreContext {
    */
   private volatile Duration lastRetryDuration;
 
+  // Periodic stats phase timings: where this request's time went, summed over all its attempts.
+  // `phase` packs the current phase (top bits) with when it started, in nanos since request.createdAt() (low bits).
+  // 0 = SDK since creation.  Transitions CAS it; only the winner adds the elapsed time to the phase it left.
+  // Transitions only happen from expected phases, so late events (e.g. an orphan response) are ignored once DONE.
+  // Do not rename these fields without updating their updaters.
+  @Stability.Internal
+  public enum Phase {
+    // Until sent to the endpoint, the handler's encode, and response handling.
+    SDK,
+    // Waiting for a new pooled (HTTP) connection to be created.
+    CONN,
+    // Sent to the endpoint until the handler's write starts: the IO-thread queue.
+    IO_WAIT,
+    // Snappy compression of the request, or decompression of the response (KV).
+    COMPRESS,
+    // Handler's write until the write future completes (bytes handed to the OS).
+    OUTBOUND,
+    // Written until the response arrives (network, server, inbound IO).
+    NETWORK,
+    // Retry decided until sent into the Core again.
+    RETRY_WAIT,
+    DONE;
+
+    private static final Phase[] VALUES = values();
+
+    private int bit() {
+      return 1 << ordinal();
+    }
+
+    // The phases this one can be entered from.  Anything else is a late or out-of-order event, and ignored.
+    private int fromMask() {
+      switch (this) {
+        // The handler's write starting, or a retry sent into the Core again.
+        // Response received is separate, see dispatchLatency.
+        case SDK: return IO_WAIT.bit() | COMPRESS.bit() | RETRY_WAIT.bit();
+        // RETRY_WAIT for resends that skip the Core (KV collection ID lookup).
+        case CONN: return SDK.bit();
+        case IO_WAIT: return SDK.bit() | CONN.bit() | RETRY_WAIT.bit();
+        case COMPRESS: return SDK.bit();
+        // SDK as normal.  IO_WAIT/RETRY_WAIT in case a write skips the stamps before it.  COMPRESS if it threw.
+        case OUTBOUND: return SDK.bit() | IO_WAIT.bit() | COMPRESS.bit() | RETRY_WAIT.bit();
+        case NETWORK: return OUTBOUND.bit();
+        case RETRY_WAIT: return SDK.bit() | CONN.bit() | IO_WAIT.bit() | COMPRESS.bit() | OUTBOUND.bit() | NETWORK.bit();
+        // Idempotent.
+        case DONE: return ~DONE.bit();
+        default: throw new IllegalArgumentException("Unexpected phase " + this);
+      }
+    }
+  }
+
+  private static final int PHASE_SHIFT = 60;
+  private static final long PHASE_OFFSET_MASK = (1L << PHASE_SHIFT) - 1;
+
+  private static final AtomicLongFieldUpdater<RequestContext> PHASE_UPDATER =
+    AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phase");
+  private static final AtomicLongFieldUpdater<RequestContext> PHASE_SDK_NANOS_UPDATER =
+    AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phaseSdkNanos");
+  private static final AtomicLongFieldUpdater<RequestContext> PHASE_CONN_NANOS_UPDATER =
+    AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phaseConnNanos");
+  private static final AtomicLongFieldUpdater<RequestContext> PHASE_IO_WAIT_NANOS_UPDATER =
+    AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phaseIoWaitNanos");
+  private static final AtomicLongFieldUpdater<RequestContext> PHASE_COMPRESS_NANOS_UPDATER =
+    AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phaseCompressNanos");
+  private static final AtomicLongFieldUpdater<RequestContext> PHASE_OUTBOUND_NANOS_UPDATER =
+    AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phaseOutboundNanos");
+  private static final AtomicLongFieldUpdater<RequestContext> PHASE_NETWORK_NANOS_UPDATER =
+    AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phaseNetworkNanos");
+  private static final AtomicLongFieldUpdater<RequestContext> PHASE_RETRY_WAIT_NANOS_UPDATER =
+    AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phaseRetryWaitNanos");
+
+  private volatile long phase;
+  private volatile long phaseSdkNanos;
+  private volatile long phaseConnNanos;
+  private volatile long phaseIoWaitNanos;
+  private volatile long phaseCompressNanos;
+  private volatile long phaseOutboundNanos;
+  private volatile long phaseNetworkNanos;
+  private volatile long phaseRetryWaitNanos;
+
   @Stability.Internal
   public RequestContext(CoreContext ctx, final Request<? extends Response> request) {
     this(ctx.core(), ctx.id(), ctx.environment(), ctx.authenticator(), request);
@@ -167,6 +247,8 @@ public class RequestContext extends CoreContext {
   public RequestContext dispatchLatency(long dispatchLatency) {
     this.dispatchLatency = dispatchLatency;
     this.totalDispatchLatency.addAndGet(dispatchLatency);
+    // Not from RETRY_WAIT: a late response must not end a retry wait.
+    enterPhase(Phase.SDK, Phase.OUTBOUND.bit() | Phase.NETWORK.bit());
 
     requireNonNull(
       core(),
@@ -226,6 +308,7 @@ public class RequestContext extends CoreContext {
   @Stability.Internal
   public RequestContext logicallyComplete(@Nullable Throwable err) {
     this.logicallyCompletedAt = System.nanoTime();
+    enterPhase(Phase.DONE);
 
     endSpan(err);
 
@@ -308,6 +391,64 @@ public class RequestContext extends CoreContext {
     return logicallyCompletedAt - createdAt;
   }
 
+  // Phase transitions, see `phase`.
+  // SDK -> CONN: PooledService.connectReservedEndpoint.  CONN -> IO_WAIT/RETRY_WAIT once connected or failed.
+  // SDK -> IO_WAIT: BaseEndpoint.send, before writeAndFlush.
+  // IO_WAIT -> SDK: top of the handler's write(), on the event loop.
+  // SDK -> COMPRESS -> SDK: around Snappy compression in encode, and decoding a Snappy response.
+  // SDK -> OUTBOUND: the handler's write(), after encoding.
+  // OUTBOUND -> NETWORK: the write future's listener, on success.
+  // OUTBOUND/NETWORK -> SDK: response received (dispatchLatency).
+  // -> RETRY_WAIT: incrementRetryAttempts.  RETRY_WAIT -> SDK: Core.send.
+  // -> DONE: the request completes.
+  @Stability.Internal
+  public void enterPhase(Phase to) {
+    enterPhase(to, to.fromMask());
+  }
+
+  private void enterPhase(Phase to, int fromMask) {
+    long current = phase;
+    if ((fromMask & (1 << (int) (current >>> PHASE_SHIFT))) == 0 || !phaseTimingsEnabled()) {
+      return;
+    }
+    long offset = Math.max(0, System.nanoTime() - request.createdAt());
+    long next = ((long) to.ordinal() << PHASE_SHIFT) | (offset & PHASE_OFFSET_MASK);
+    while (!PHASE_UPDATER.compareAndSet(this, current, next)) {
+      current = phase;
+      if ((fromMask & (1 << (int) (current >>> PHASE_SHIFT))) == 0) {
+        return;
+      }
+    }
+    long elapsed = offset - (current & PHASE_OFFSET_MASK);
+    if (elapsed > 0) {
+      phaseNanosUpdater(Phase.VALUES[(int) (current >>> PHASE_SHIFT)]).addAndGet(this, elapsed);
+    }
+  }
+
+  private boolean phaseTimingsEnabled() {
+    Core core = core();
+    return core != null && core.coreResources().periodicStats().enabled();
+  }
+
+  private static AtomicLongFieldUpdater<RequestContext> phaseNanosUpdater(Phase phase) {
+    switch (phase) {
+      case SDK: return PHASE_SDK_NANOS_UPDATER;
+      case CONN: return PHASE_CONN_NANOS_UPDATER;
+      case IO_WAIT: return PHASE_IO_WAIT_NANOS_UPDATER;
+      case COMPRESS: return PHASE_COMPRESS_NANOS_UPDATER;
+      case OUTBOUND: return PHASE_OUTBOUND_NANOS_UPDATER;
+      case NETWORK: return PHASE_NETWORK_NANOS_UPDATER;
+      case RETRY_WAIT: return PHASE_RETRY_WAIT_NANOS_UPDATER;
+      default: throw new IllegalArgumentException("Unexpected phase " + phase);
+    }
+  }
+
+  // Phase totals.  Final once the request has completed.
+  @Stability.Internal
+  public long phaseNanos(Phase phase) {
+    return phaseNanosUpdater(phase).get(this);
+  }
+
   @Stability.Internal
   public RequestContext incrementRetryAttempts(final Duration lastRetryDuration, final RetryReason reason) {
     notNull(lastRetryDuration, "Retry Duration");
@@ -323,6 +464,7 @@ public class RequestContext extends CoreContext {
     });
     retryAttempts.incrementAndGet();
     this.lastRetryDuration = lastRetryDuration;
+    enterPhase(Phase.RETRY_WAIT);
     core().coreResources().periodicStats().recordRetry(reason);
     return this;
   }

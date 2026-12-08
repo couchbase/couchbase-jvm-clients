@@ -58,6 +58,7 @@ import com.couchbase.client.core.io.netty.kv.ChannelAttributes;
 import com.couchbase.client.core.io.netty.kv.ConnectTimings;
 import com.couchbase.client.core.msg.CancellationReason;
 import com.couchbase.client.core.msg.Request;
+import com.couchbase.client.core.msg.RequestContext;
 import com.couchbase.client.core.msg.Response;
 import com.couchbase.client.core.periodicstats.PeriodicStatsCollector;
 import com.couchbase.client.core.retry.RetryOrchestrator;
@@ -780,10 +781,13 @@ public abstract class BaseEndpoint implements Endpoint {
         });
       }
 
+      request.context().enterPhase(RequestContext.Phase.IO_WAIT);
       channel
         .writeAndFlush(request)
         .addListener(f -> {
-          if (!f.isSuccess()) {
+          if (f.isSuccess()) {
+            request.context().enterPhase(RequestContext.Phase.NETWORK);
+          } else {
             EndpointContext context = endpointContext.get();
             Event.Severity severity = disconnect.get() ? Event.Severity.DEBUG : Event.Severity.WARN;
             context.environment().eventBus().publish(new EndpointWriteFailedEvent(severity, context, f.cause()));

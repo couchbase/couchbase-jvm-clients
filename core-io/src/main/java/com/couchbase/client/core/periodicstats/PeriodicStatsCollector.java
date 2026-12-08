@@ -40,7 +40,6 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.NoSuchElementException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReferenceArray;
@@ -141,8 +140,11 @@ public class PeriodicStatsCollector {
     if (!enabled) {
       return;
     }
+    ServiceType type = request.serviceTypeOrNull();
+    if (type == null) {
+      return; // Virtual service (transactions): not shown.
+    }
     try {
-      ServiceType type = request.serviceType();
       String errorName = null;
       if (err != null) {
         ErrorNames.Info info = ErrorNames.info(err);
@@ -151,10 +153,24 @@ public class PeriodicStatsCollector {
         }
       }
       operationRecorder(type).record(errorName, TimeUnit.NANOSECONDS.toMicros(latencyNanos), serverMicros);
-    } catch (NoSuchElementException e) {
-      // A virtual service with no service type (transactions): not shown.
     } catch (RuntimeException e) {
       logger.debug("Failed to record operation for periodic stats", e);
+    }
+  }
+
+  // From BaseRequest, after completing its future.  Hot path.
+  public void recordCallback(Request<?> request, long nanos) {
+    if (!enabled) {
+      return;
+    }
+    ServiceType type = request.serviceTypeOrNull();
+    if (type == null) {
+      return; // Virtual service (transactions): not shown.
+    }
+    try {
+      operationRecorder(type).recordCallback(TimeUnit.NANOSECONDS.toMicros(nanos));
+    } catch (RuntimeException e) {
+      logger.debug("Failed to record callback time for periodic stats", e);
     }
   }
 
