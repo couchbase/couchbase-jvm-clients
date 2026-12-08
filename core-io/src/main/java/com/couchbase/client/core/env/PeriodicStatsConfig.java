@@ -75,6 +75,7 @@ public class PeriodicStatsConfig {
     public static final Duration DEFAULT_BREAKDOWN_ON_GC_PAUSE = Duration.ofMillis(500);
     public static final Integer DEFAULT_BREAKDOWN_ON_AVG_PROCESS_CPU_PERCENT = 90;
     public static final Integer DEFAULT_BREAKDOWN_ON_HEAP_AFTER_GC_PERCENT = 90;
+    public static final Duration DEFAULT_BREAKDOWN_ON_SDK_DELAY = Duration.ofSeconds(1);
   }
 
   private static final Duration MIN_INTERVAL = Duration.ofSeconds(10);
@@ -89,6 +90,7 @@ public class PeriodicStatsConfig {
   private final @Nullable Duration breakdownOnGcPause;
   private final @Nullable Integer breakdownOnAvgProcessCpuPercent;
   private final @Nullable Integer breakdownOnHeapAfterGcPercent;
+  private final @Nullable Duration breakdownOnSdkDelay;
 
   PeriodicStatsConfig(final Builder builder) {
     this.mode = builder.mode;
@@ -100,6 +102,7 @@ public class PeriodicStatsConfig {
     this.breakdownOnGcPause = builder.breakdownOnGcPause;
     this.breakdownOnAvgProcessCpuPercent = builder.breakdownOnAvgProcessCpuPercent;
     this.breakdownOnHeapAfterGcPercent = builder.breakdownOnHeapAfterGcPercent;
+    this.breakdownOnSdkDelay = builder.breakdownOnSdkDelay;
   }
 
   public Mode mode() {
@@ -146,6 +149,10 @@ public class PeriodicStatsConfig {
     return breakdownOnHeapAfterGcPercent;
   }
 
+  public @Nullable Duration breakdownOnSdkDelay() {
+    return breakdownOnSdkDelay;
+  }
+
   Map<String, Object> exportAsMap() {
     Map<String, Object> export = new LinkedHashMap<>();
     export.put("mode", mode.name());
@@ -157,6 +164,7 @@ public class PeriodicStatsConfig {
     export.put("breakdownOnGcPauseMs", breakdownOnGcPause == null ? null : breakdownOnGcPause.toMillis());
     export.put("breakdownOnAvgProcessCpuPercent", breakdownOnAvgProcessCpuPercent);
     export.put("breakdownOnHeapAfterGcPercent", breakdownOnHeapAfterGcPercent);
+    export.put("breakdownOnSdkDelayMs", breakdownOnSdkDelay == null ? null : breakdownOnSdkDelay.toMillis());
     return export;
   }
 
@@ -175,6 +183,7 @@ public class PeriodicStatsConfig {
     private @Nullable Duration breakdownOnGcPause = Defaults.DEFAULT_BREAKDOWN_ON_GC_PAUSE;
     private @Nullable Integer breakdownOnAvgProcessCpuPercent = Defaults.DEFAULT_BREAKDOWN_ON_AVG_PROCESS_CPU_PERCENT;
     private @Nullable Integer breakdownOnHeapAfterGcPercent = Defaults.DEFAULT_BREAKDOWN_ON_HEAP_AFTER_GC_PERCENT;
+    private @Nullable Duration breakdownOnSdkDelay = Defaults.DEFAULT_BREAKDOWN_ON_SDK_DELAY;
 
     public Builder mode(final Mode mode) {
       this.mode = notNull(mode, "Mode");
@@ -262,6 +271,19 @@ public class PeriodicStatsConfig {
      */
     public Builder breakdownOnHeapAfterGcPercent(final @Nullable Integer percent) {
       this.breakdownOnHeapAfterGcPercent = requirePercent(percent, "breakdownOnHeapAfterGcPercent");
+      return this;
+    }
+
+    /**
+     * Longest {@code sdk}, {@code io_wait} or {@code user} phase time of any request in an interval.
+     * <p>
+     * These point to the SDK being slow, starved or blocked, e.g. by application code running on SDK threads.
+     */
+    public Builder breakdownOnSdkDelay(final @Nullable Duration delay) {
+      if (delay != null && delay.isNegative()) {
+        throw InvalidArgumentException.fromMessage("breakdownOnSdkDelay must not be negative, but was " + delay);
+      }
+      this.breakdownOnSdkDelay = delay == null || delay.isZero() ? null : delay;
       return this;
     }
 
