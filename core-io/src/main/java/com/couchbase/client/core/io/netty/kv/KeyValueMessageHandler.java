@@ -320,7 +320,7 @@ public class KeyValueMessageHandler extends ChannelDuplexHandler {
       try {
         ByteBuf encoded = request.encode(ctx.alloc(), opaque, channelContext);
         // Before the write, as a failed write may synchronously start a retry.
-        request.context().enterPhase(RequestContext.Phase.OUTBOUND);
+        request.context().writeStarted(System.nanoTime());
         ctx.write(encoded, promise);
         writtenRequestDispatchTimings.put(opaque, (Long) System.nanoTime());
         if (request.requestSpan() != null) {

@@ -134,9 +134,10 @@ public class PeriodicStatsCollector {
     return enabled;
   }
 
-  // Hot path: called once per completed request, from any thread.  Must be cheap, and must not throw.
-  // latencyNanos: from creation to logical completion.  serverMicros: server-reported duration, or 0 if none.
-  public void recordOperation(Request<?> request, @Nullable Throwable err, long latencyNanos, long serverMicros) {
+  // Hot path: once per attempt (one send to the server), from any thread.  Must be cheap, and must not throw.
+  // From RequestContext.closeAttempt: a retry, or the request completing.
+  // latencyNanos: send to response (or to the close, if no response).  serverMicros: server-reported, or 0 if none.
+  public void recordAttempt(Request<?> request, long latencyNanos, long serverMicros) {
     if (!enabled || request.housekeeping()) {
       return;
     }
@@ -145,19 +146,18 @@ public class PeriodicStatsCollector {
       return; // Virtual service (transactions): not shown.
     }
     try {
-      String errorName = err == null ? null : errorName(type, err);
-      ServiceOperationRecorder recorder = operationRecorder(type);
-      recorder.record(errorName, TimeUnit.NANOSECONDS.toMicros(latencyNanos), serverMicros);
-      recorder.recordPhases(request.context());
+      operationRecorder(type).record(TimeUnit.NANOSECONDS.toMicros(latencyNanos), serverMicros);
     } catch (RuntimeException e) {
-      logger.debug("Failed to record operation for periodic stats", e);
+      logger.debug("Failed to record attempt for periodic stats", e);
     }
   }
 
-  // A streaming response failed after the request had already succeeded at its first response (e.g. a server error
-  // in the rows, or the connection closed mid-stream).  The attempt and its latency were counted at that first
-  // response, so this records the error only.  The caller ensures at most one per request.  Event loop.
-  public void recordStreamError(Request<?> request, Throwable err) {
+  // An error the user sees: once per request, with no attempt or latency (those are counted per attempt).
+  // From RequestContext.logicallyComplete, where the user-visible error is known: e.g. a KV error status only becomes
+  // an exception after the request has succeeded.  Also from BaseChunkResponseParser, for a streaming response that
+  // failed after the request had already succeeded at its first response (e.g. a server error in the rows, or the
+  // connection closed mid-stream); the caller ensures at most one per request.
+  public void recordError(Request<?> request, Throwable err) {
     if (!enabled || request.housekeeping()) {
       return;
     }
@@ -171,7 +171,23 @@ public class PeriodicStatsCollector {
         operationRecorder(type).recordError(errorName);
       }
     } catch (RuntimeException e) {
-      logger.debug("Failed to record stream error for periodic stats", e);
+      logger.debug("Failed to record error for periodic stats", e);
+    }
+  }
+
+  // Once per request, when it completes (BaseRequest succeed/fail/cancel), so its phases are final.
+  public void recordRequestPhases(Request<?> request) {
+    if (!enabled || request.housekeeping()) {
+      return;
+    }
+    ServiceType type = request.serviceTypeOrNull();
+    if (type == null) {
+      return;
+    }
+    try {
+      operationRecorder(type).recordPhases(request.context());
+    } catch (RuntimeException e) {
+      logger.debug("Failed to record request phases for periodic stats", e);
     }
   }
 

@@ -195,7 +195,7 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
     if (STATE_UPDATER.compareAndSet(this, State.INCOMPLETE, State.SUCCEEDED)) {
       cancelTimeoutRegistration();
       releaseInflight();
-      ctx.enterPhase(RequestContext.Phase.DONE);
+      ctx.requestCompleted();
       PeriodicStatsCollector periodicStats = periodicStatsIfEnabled();
       long start = periodicStats == null ? 0 : System.nanoTime();
       response.complete(result);
@@ -208,7 +208,7 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
     if (STATE_UPDATER.compareAndSet(this, State.INCOMPLETE, State.FAILED)) {
       cancelTimeoutRegistration();
       releaseInflight();
-      ctx.enterPhase(RequestContext.Phase.DONE);
+      ctx.requestCompleted();
       PeriodicStatsCollector periodicStats = periodicStatsIfEnabled();
       long start = periodicStats == null ? 0 : System.nanoTime();
       response.completeExceptionally(error);
@@ -221,7 +221,7 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
     if (STATE_UPDATER.compareAndSet(this, State.INCOMPLETE, State.CANCELLED)) {
       cancelTimeoutRegistration();
       releaseInflight();
-      ctx.enterPhase(RequestContext.Phase.DONE);
+      ctx.requestCompleted();
 
       cancellationReason = reason;
       final Throwable exception;

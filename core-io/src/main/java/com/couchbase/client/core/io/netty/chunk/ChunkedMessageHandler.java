@@ -179,7 +179,7 @@ public abstract class ChunkedMessageHandler
       encoded.headers().set(HttpHeaderNames.USER_AGENT, endpointContext.environment().userAgent().formattedLong());
       chunkResponseParser.updateRequestContext(currentRequest.context());
       dispatchTimingStart = System.nanoTime();
-      currentRequest.context().enterPhase(RequestContext.Phase.OUTBOUND);
+      currentRequest.context().writeStarted(dispatchTimingStart);
       if (currentRequest.requestSpan() != null) {
         RequestTracer tracer = endpointContext.coreResources().requestTracer();
         currentDispatchSpan = tracer.requestSpan(TracingIdentifiers.SPAN_DISPATCH, currentRequest.requestSpan());

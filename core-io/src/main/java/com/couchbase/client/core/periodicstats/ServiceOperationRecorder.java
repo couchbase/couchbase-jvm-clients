@@ -70,20 +70,16 @@ final class ServiceOperationRecorder {
     this.srvReported = recordServerLatency;
   }
 
-  // errorName: null if the operation succeeded, or failed with an error that isn't counted.
-  // serverMicros: 0 if not reported.
-  void record(@Nullable String errorName, long latencyMicros, long serverMicros) {
+  // One attempt.  serverMicros: 0 if not reported.
+  void record(long latencyMicros, long serverMicros) {
     ops.increment();
-    if (errorName != null) {
-      recordError(errorName);
-    }
     client.record(latencyMicros);
     if (server != null && serverMicros > 0) {
       server.record(serverMicros);
     }
   }
 
-  // An error with no attempt: see PeriodicStatsCollector.recordStreamError.
+  // An error the user sees: see PeriodicStatsCollector.recordError.
   void recordError(String errorName) {
     errors.computeIfAbsent(errorName, k -> new LongAdder()).increment();
   }
