@@ -58,7 +58,15 @@ final class ServiceOperationRecorder {
   // Records callback time (see Window.ServiceOps.callback).  Every request, not just counted operations.
   private final LatencyRecorder callback;
   // Max nanos per Window.ReqPhase.  Reset by harvest().
-  private final AtomicLongArray reqPhaseMaxNanos = new AtomicLongArray(ReqPhase.VALUES.length);
+  // THROWAWAY: perf hunt, com.couchbase.perf.phaseMaxVariant=normal|padded|noMax
+  private static final String MAX_VARIANT = System.getProperty("com.couchbase.perf.phaseMaxVariant", "normal");
+  private static final boolean MAX_PADDED = MAX_VARIANT.equals("padded");
+  private static final boolean MAX_NONE = MAX_VARIANT.equals("noMax");
+  // padded: each slot on its own 64-byte line, with 2 lines of padding either side of the array.
+  private static final int MAX_STRIDE = MAX_PADDED ? 8 : 1;
+  private static final int MAX_LEAD = MAX_PADDED ? 16 : 0;
+  private long maxSink;
+  private final AtomicLongArray reqPhaseMaxNanos = new AtomicLongArray(MAX_LEAD * 2 + ReqPhase.VALUES.length * MAX_STRIDE);
   private final boolean srvReported;
 
   // Only touched by harvest().
@@ -106,7 +114,11 @@ final class ServiceOperationRecorder {
 
   // Usually just a read: only CASes on a new max.
   private void recordMax(ReqPhase phase, long nanos) {
-    int i = phase.ordinal();
+    if (MAX_NONE) {
+      maxSink += nanos;
+      return;
+    }
+    int i = MAX_LEAD + phase.ordinal() * MAX_STRIDE;
     long current = reqPhaseMaxNanos.get(i);
     while (nanos > current && !reqPhaseMaxNanos.compareAndSet(i, current, nanos)) {
       current = reqPhaseMaxNanos.get(i);
@@ -152,7 +164,7 @@ final class ServiceOperationRecorder {
     long[] maxNanos = new long[ReqPhase.VALUES.length];
     boolean any = false;
     for (int i = 0; i < maxNanos.length; i++) {
-      maxNanos[i] = reqPhaseMaxNanos.getAndSet(i, 0);
+      maxNanos[i] = reqPhaseMaxNanos.getAndSet(MAX_LEAD + i * MAX_STRIDE, 0);
       any |= maxNanos[i] != 0;
     }
     return any ? new ReqPhases(maxNanos, srvReported) : null;

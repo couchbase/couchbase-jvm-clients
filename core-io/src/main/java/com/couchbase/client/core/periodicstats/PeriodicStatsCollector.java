@@ -184,7 +184,7 @@ public class PeriodicStatsCollector {
 
   // Once per request, when it completes (BaseRequest succeed/fail/cancel), so its phases are final.
   public void recordRequestPhases(Request<?> request) {
-    if (!enabled || !perf.phases || request.housekeeping()) {
+    if (!enabled || !perf.phases || com.couchbase.client.core.msg.RequestContext.PHASE_SKIP_RECORD || request.housekeeping() || !request.context().phaseSampled()) {
       return;
     }
     ServiceType type = request.serviceTypeOrNull();

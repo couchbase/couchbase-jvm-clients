@@ -202,6 +202,26 @@ public class RequestContext extends CoreContext {
   private static final AtomicLongFieldUpdater<RequestContext> PHASE_RETRY_WAIT_NANOS_UPDATER =
     AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phaseRetryWaitNanos");
 
+  // THROWAWAY: perf hunt variants, com.couchbase.perf.phaseVariant=full|noRecord|check|nano|lazyAdd|plain
+  private static final String PHASE_VARIANT_NAME = System.getProperty("com.couchbase.perf.phaseVariant", "full");
+  private static final int PV_FULL = 0, PV_CHECK = 2, PV_NANO = 3, PV_LAZY_ADD = 4, PV_PLAIN = 5;
+  private static final int PHASE_VARIANT =
+    PHASE_VARIANT_NAME.equals("check") ? PV_CHECK
+      : PHASE_VARIANT_NAME.equals("nano") ? PV_NANO
+      : PHASE_VARIANT_NAME.equals("lazyAdd") ? PV_LAZY_ADD
+      : PHASE_VARIANT_NAME.equals("plain") ? PV_PLAIN
+      : PV_FULL;
+  @Stability.Internal
+  public static final boolean PHASE_SKIP_RECORD = PHASE_VARIANT_NAME.equals("noRecord");
+  private long phaseSink;
+  // THROWAWAY: com.couchbase.perf.phaseSampleEvery=N times phases for 1 in N requests (by request id).
+  private static final long PHASE_SAMPLE_EVERY = Long.getLong("com.couchbase.perf.phaseSampleEvery", 1L);
+  private final boolean phaseSampled;
+  static {
+    System.err.println("PERF VARIANT phaseVariant=" + PHASE_VARIANT_NAME + " phaseSampleEvery=" + PHASE_SAMPLE_EVERY
+      + " phaseMaxVariant=" + System.getProperty("com.couchbase.perf.phaseMaxVariant", "normal"));
+  }
+
   private volatile long phase;
   private volatile long phaseSdkNanos;
   private volatile long phaseConnNanos;
@@ -236,6 +256,7 @@ public class RequestContext extends CoreContext {
   ) {
     super(core, contextId, environment, authenticator);
     this.request = requireNonNull(request);
+    this.phaseSampled = PHASE_SAMPLE_EVERY <= 1 || request.id() % PHASE_SAMPLE_EVERY == 0;
     this.retryAttempts = new AtomicInteger(0);
   }
 
@@ -423,12 +444,31 @@ public class RequestContext extends CoreContext {
   }
 
   private void enterPhase(Phase to, int fromMask) {
+    if (!phaseSampled) {
+      return;
+    }
     long current = phase;
     if ((fromMask & (1 << (int) (current >>> PHASE_SHIFT))) == 0 || !phaseTimingsEnabled()) {
       return;
     }
+    if (PHASE_VARIANT == PV_CHECK) {
+      return;
+    }
     long offset = Math.max(0, System.nanoTime() - request.createdAt());
     long next = ((long) to.ordinal() << PHASE_SHIFT) | (offset & PHASE_OFFSET_MASK);
+    if (PHASE_VARIANT == PV_NANO) {
+      phaseSink = next;
+      return;
+    }
+    if (PHASE_VARIANT == PV_PLAIN) {
+      PHASE_UPDATER.lazySet(this, next);
+      long e = offset - (current & PHASE_OFFSET_MASK);
+      if (e > 0) {
+        AtomicLongFieldUpdater<RequestContext> u = phaseNanosUpdater(Phase.VALUES[(int) (current >>> PHASE_SHIFT)]);
+        u.lazySet(this, u.get(this) + e);
+      }
+      return;
+    }
     while (!PHASE_UPDATER.compareAndSet(this, current, next)) {
       current = phase;
       if ((fromMask & (1 << (int) (current >>> PHASE_SHIFT))) == 0) {
@@ -437,7 +477,12 @@ public class RequestContext extends CoreContext {
     }
     long elapsed = offset - (current & PHASE_OFFSET_MASK);
     if (elapsed > 0) {
-      phaseNanosUpdater(Phase.VALUES[(int) (current >>> PHASE_SHIFT)]).addAndGet(this, elapsed);
+      AtomicLongFieldUpdater<RequestContext> u = phaseNanosUpdater(Phase.VALUES[(int) (current >>> PHASE_SHIFT)]);
+      if (PHASE_VARIANT == PV_LAZY_ADD) {
+        u.lazySet(this, u.get(this) + elapsed);
+      } else {
+        u.addAndGet(this, elapsed);
+      }
     }
   }
 
@@ -461,6 +506,11 @@ public class RequestContext extends CoreContext {
       case RETRY_WAIT: return PHASE_RETRY_WAIT_NANOS_UPDATER;
       default: throw new IllegalArgumentException("Unexpected phase " + phase);
     }
+  }
+
+  @Stability.Internal
+  public boolean phaseSampled() {
+    return phaseSampled;
   }
 
   // Phase totals.  Final once the request has completed.
