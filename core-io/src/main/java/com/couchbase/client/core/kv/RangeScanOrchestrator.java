@@ -62,6 +62,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -160,13 +161,16 @@ public class RangeScanOrchestrator {
     return Flux.defer(() -> {
       CoreKvParamValidators.validateScanParams(samplingScan, options);
 
+      // Pick the seed once, so every partition samples with the same seed and the span can record it.
+      // The server drops the connection if the seed is negative, so clear the sign bit.
+      long seed = samplingScan.seed().orElseGet(() -> ThreadLocalRandom.current().nextLong()) & Long.MAX_VALUE;
+
       RequestSpan scanSpan = newScanSpan(options);
       if (!CbTracing.isInternalSpan(scanSpan)) {
         TracingDecorator tip = tracingDecorator();
         tip.provideLowCardinalityAttr(TracingAttribute.RANGE_SCAN_TYPE, scanSpan, "sampling");
         tip.provideAttr(TracingAttribute.RANGE_SCAN_LIMIT, scanSpan, samplingScan.limit());
-        // Record the seed as sent to the server, with the sign bit cleared like the create requests do.
-        samplingScan.seed().ifPresent(seed -> tip.provideAttr(TracingAttribute.RANGE_SCAN_SEED, scanSpan, seed & Long.MAX_VALUE));
+        tip.provideAttr(TracingAttribute.RANGE_SCAN_SEED, scanSpan, seed);
       }
       SharedSpan scan = new SharedSpan(scanSpan, null);
       return currentBucketTopology(options)
@@ -176,6 +180,7 @@ public class RangeScanOrchestrator {
           scan,
           (partition, ignored, partitionSpan) -> RangeScanCreateRequest.forSamplingScan(
             samplingScan,
+            seed,
             options,
             partition,
             core.context(),
