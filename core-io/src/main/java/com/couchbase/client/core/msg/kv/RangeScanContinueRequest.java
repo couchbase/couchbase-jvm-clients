@@ -27,6 +27,7 @@ import com.couchbase.client.core.kv.CoreRangeScanId;
 import com.couchbase.client.core.kv.CoreRangeScanItem;
 import com.couchbase.client.core.kv.CoreScanOptions;
 import com.couchbase.client.core.msg.ResponseStatus;
+import com.couchbase.client.core.msg.ThresholdLoggingExemptRequest;
 import reactor.core.publisher.Sinks;
 
 
@@ -37,7 +38,8 @@ import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.noCas;
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.noDatatype;
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.noKey;
 
-public class RangeScanContinueRequest extends PredeterminedPartitionRequest<RangeScanContinueResponse> {
+public class RangeScanContinueRequest extends PredeterminedPartitionRequest<RangeScanContinueResponse>
+  implements ThresholdLoggingExemptRequest {
 
   private final CoreRangeScanId id;
   private final int itemLimit;
