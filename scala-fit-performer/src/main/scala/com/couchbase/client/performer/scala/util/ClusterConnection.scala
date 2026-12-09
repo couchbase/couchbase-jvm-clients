@@ -15,8 +15,10 @@
  */
 package com.couchbase.client.performer.scala.util
 
+import com.couchbase.client.performer.core.conversational.ChatRegistry
 import com.couchbase.client.protocol.shared.{ClusterConnectionCreateRequest, DocLocation}
 import com.couchbase.client.protocol.transactions.DocId
+import com.couchbase.client.scala.query.conversational.ConversationalQuery.Chat
 import com.couchbase.client.scala.{Cluster, ClusterOptions, Collection}
 import org.slf4j.LoggerFactory
 
@@ -61,8 +63,18 @@ class ClusterConnection(req: ClusterConnectionCreateRequest, getCluster: () => C
     cluster.bucket(coll.getBucketName).scope(coll.getScopeName).collection(coll.getCollectionName)
   }
 
+  // Conversational Query chats, keyed by the driver's chat_ref.
+  val conversationalQueryChats = new ChatRegistry[Chat]()
+
+  /** Ends any stored chats, then disconnects. */
   def close(): Unit = {
-    cluster.disconnect()
-    env.foreach(e => e.shutdown())
+    try {
+      conversationalQueryChats.endAll((chat, timeout) =>
+        chat.end(Chat.EndOptions().timeout(timeout.toNanos.nanos)).get
+      )
+    } finally {
+      cluster.disconnect()
+      env.foreach(e => e.shutdown())
+    }
   }
 }

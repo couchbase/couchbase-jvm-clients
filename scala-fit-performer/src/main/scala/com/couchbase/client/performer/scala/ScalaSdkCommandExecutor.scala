@@ -37,7 +37,11 @@ import com.couchbase.client.performer.scala.manager.{
   EventingFunctionManagerHelper,
   UserManagerHelper
 }
-import com.couchbase.client.performer.scala.query.{QueryHelper, QueryIndexManagerHelper}
+import com.couchbase.client.performer.scala.query.{
+  ConversationalQueryHelper,
+  QueryHelper,
+  QueryIndexManagerHelper
+}
 import com.couchbase.client.performer.scala.search.SearchHelper
 import com.couchbase.client.performer.scala.util.SerializableValidation.assertIsSerializable
 import com.couchbase.client.performer.scala.util.{
@@ -267,6 +271,8 @@ class ScalaSdkCommandExecutor(val connection: ClusterConnection, val counters: C
         result = QueryHelper.handleClusterQuery(connection, op, clc)
       } else if (clc.hasSearchV2) {
         result = SearchHelper.handleSearchBlocking(connection.cluster, clc.getSearchV2)
+      } else if (clc.hasConversationalQuery) {
+        result = ConversationalQueryHelper.handle(connection, op)
       } else throw new UnsupportedOperationException("Unknown cluster command")
     } else if (op.hasBucketCommand) {
       val blc    = op.getBucketCommand
