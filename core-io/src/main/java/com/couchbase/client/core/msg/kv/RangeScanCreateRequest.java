@@ -36,6 +36,7 @@ import com.couchbase.client.core.msg.ResponseStatus;
 import com.couchbase.client.core.msg.ThresholdLoggingExemptRequest;
 import com.couchbase.client.core.retry.RetryStrategy;
 import com.couchbase.client.core.util.UnsignedLEB128;
+import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.util.Arrays;
@@ -77,7 +78,8 @@ public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeS
                                                     short partition,
                                                     CoreContext ctx,
                                                     CollectionIdentifier collectionIdentifier,
-                                                    Map<Short, MutationToken> consistencyMap) {
+                                                    Map<Short, MutationToken> consistencyMap,
+                                                    @Nullable RequestSpan parentSpan) {
     return new RangeScanCreateRequest(
       startTerm,
       rangeScan.from().exclusive(),
@@ -90,7 +92,7 @@ public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeS
       ctx,
       options.commonOptions().retryStrategy().orElse(ctx.environment().retryStrategy()),
       collectionIdentifier,
-      ctx.coreResources().requestTracer().requestSpan(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CREATE, options.commonOptions().parentSpan().orElse(null)),
+      ctx.coreResources().requestTracer().requestSpan(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CREATE, parentSpan),
       partition,
       Optional.ofNullable(consistencyMap.get(partition)));
   }
@@ -100,7 +102,8 @@ public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeS
                                                        short partition,
                                                        CoreContext ctx,
                                                        CollectionIdentifier collectionIdentifier,
-                                                       Map<Short, MutationToken> consistencyMap) {
+                                                       Map<Short, MutationToken> consistencyMap,
+                                                       @Nullable RequestSpan parentSpan) {
     return new RangeScanCreateRequest(
       null,
       false,
@@ -113,7 +116,7 @@ public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeS
       ctx,
       options.commonOptions().retryStrategy().orElse(ctx.environment().retryStrategy()),
       collectionIdentifier,
-      ctx.coreResources().requestTracer().requestSpan(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CREATE, options.commonOptions().parentSpan().orElse(null)),
+      ctx.coreResources().requestTracer().requestSpan(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CREATE, parentSpan),
       partition,
       Optional.ofNullable(consistencyMap.get(partition)));
   }

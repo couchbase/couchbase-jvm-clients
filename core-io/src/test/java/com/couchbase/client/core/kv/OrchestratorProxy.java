@@ -17,6 +17,8 @@
 package com.couchbase.client.core.kv;
 
 import com.couchbase.client.core.Core;
+import com.couchbase.client.core.cnc.RequestTracer;
+import com.couchbase.client.core.cnc.tracing.NoopRequestTracer;
 import com.couchbase.client.core.config.ClusterConfig;
 import com.couchbase.client.core.deps.io.netty.buffer.Unpooled;
 import com.couchbase.client.core.env.CoreEnvironment;
@@ -86,6 +88,16 @@ class OrchestratorProxy {
     Map<Short, List<CoreRangeScanItem>> data,
     Duration createResponseDelay
   ) {
+    this(environment, capabilityEnabled, data, createResponseDelay, NoopRequestTracer.INSTANCE);
+  }
+
+  public OrchestratorProxy(
+    CoreEnvironment environment,
+    boolean capabilityEnabled,
+    Map<Short, List<CoreRangeScanItem>> data,
+    Duration createResponseDelay,
+    RequestTracer tracer
+  ) {
     this.createResponseDelay = createResponseDelay;
 
     // Set up Bucket Config
@@ -98,7 +110,7 @@ class OrchestratorProxy {
     clusterConfig.setBucketConfig(bucketConfig);
 
     // Set up core
-    core = mockCore(environment);
+    core = mockCore(environment, tracer);
     when(core.clusterConfig()).thenReturn(clusterConfig);
 
     rangeScanOrchestrator = new RangeScanOrchestrator(core, collectionIdentifier);

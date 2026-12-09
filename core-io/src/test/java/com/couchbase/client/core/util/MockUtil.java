@@ -94,7 +94,7 @@ public class MockUtil {
    * Returns a mock core with the given {@link CoreEnvironment} and {@link RequestTracer},
    * and a mock {@link CoreContext}.
    */
-  private static Core mockCore(
+  public static Core mockCore(
     CoreEnvironment env,
     RequestTracer tracer
   ) {

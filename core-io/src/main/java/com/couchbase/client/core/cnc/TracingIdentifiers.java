@@ -149,6 +149,10 @@ public class TracingIdentifiers {
 
   public static final String SPAN_REQUEST_KV_OBSERVE = "observe";
 
+  public static final String SPAN_RANGE_SCAN = "range_scan";
+
+  public static final String SPAN_RANGE_SCAN_PARTITION = "range_scan_partition";
+
   public static final String SPAN_REQUEST_KV_RANGE_SCAN_CREATE = "range_scan_create";
 
   public static final String SPAN_REQUEST_KV_RANGE_SCAN_CONTINUE = "range_scan_continue";

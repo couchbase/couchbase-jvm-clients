@@ -20,6 +20,8 @@ import com.couchbase.client.core.Core;
 import com.couchbase.client.core.Reactor;
 import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.api.kv.CoreKvParamValidators;
+import com.couchbase.client.core.cnc.RequestSpan;
+import com.couchbase.client.core.cnc.TracingIdentifiers;
 import com.couchbase.client.core.error.AuthenticationFailureException;
 import com.couchbase.client.core.error.CollectionNotFoundException;
 import com.couchbase.client.core.error.CouchbaseException;
@@ -42,6 +44,7 @@ import com.couchbase.client.core.msg.kv.RangeScanCreateRequest;
 import com.couchbase.client.core.topology.BucketCapability;
 import com.couchbase.client.core.topology.ClusterTopologyWithBucket;
 import com.couchbase.client.core.topology.CouchbaseBucketTopology;
+import org.jspecify.annotations.Nullable;
 import reactor.core.Exceptions;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -58,7 +61,6 @@ import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BiFunction;
 import java.util.function.IntUnaryOperator;
 
 import static com.couchbase.client.core.util.BucketConfigUtil.waitForBucketTopology;
@@ -118,11 +120,13 @@ public class RangeScanOrchestrator {
     return Flux.defer(() -> {
       CoreKvParamValidators.validateScanParams(rangeScan, options);
 
+      RequestSpan scanSpan = newScanSpan(options);
       return currentBucketTopology(options)
         .flatMapMany(topology -> streamForPartitions(
           topology,
           options,
-          (partition, start) -> {
+          scanSpan,
+          (partition, start, partitionSpan) -> {
             byte[] actualStartTerm = start == null ? rangeScan.from().id().getBytes(UTF_8) : start;
             return RangeScanCreateRequest.forRangeScan(
               actualStartTerm,
@@ -131,9 +135,11 @@ public class RangeScanOrchestrator {
               partition,
               core.context(),
               collectionIdentifier,
-              options.consistencyMap()
+              options.consistencyMap(),
+              partitionSpan
             );
-          }));
+          }))
+        .doFinally(signal -> scanSpan.end());
     });
   }
 
@@ -141,27 +147,56 @@ public class RangeScanOrchestrator {
     return Flux.defer(() -> {
       CoreKvParamValidators.validateScanParams(samplingScan, options);
 
+      RequestSpan scanSpan = newScanSpan(options);
       return currentBucketTopology(options)
         .flatMapMany(topology -> streamForPartitions(
           topology,
           options,
-          (partition, ignored) -> RangeScanCreateRequest.forSamplingScan(
+          scanSpan,
+          (partition, ignored, partitionSpan) -> RangeScanCreateRequest.forSamplingScan(
             samplingScan,
             options,
             partition,
             core.context(),
             collectionIdentifier,
-            options.consistencyMap()
+            options.consistencyMap(),
+            partitionSpan
           )
         ))
-        .take(samplingScan.limit());
+        .take(samplingScan.limit())
+        .doFinally(signal -> scanSpan.end());
     });
+  }
+
+  /**
+   * Creates the span for the whole scan.
+   * The caller must end it when the scan stream terminates.
+   */
+  private RequestSpan newScanSpan(CoreScanOptions options) {
+    return core.context().coreResources().requestTracer().requestSpan(
+      TracingIdentifiers.SPAN_RANGE_SCAN,
+      options.commonOptions().parentSpan().orElse(null)
+    );
+  }
+
+  @FunctionalInterface
+  private interface CreateRequestFactory {
+    /**
+     * @param start The term to resume from after a partition scan restarts, or null to start from the beginning.
+     * @param parentSpan The partition's span.
+     */
+    RangeScanCreateRequest create(
+      short partition,
+      byte @Nullable [] start,
+      RequestSpan parentSpan
+    );
   }
 
   private Flux<CoreRangeScanItem> streamForPartitions(
     CouchbaseBucketTopology topology,
     CoreScanOptions options,
-    BiFunction<Short, byte[], RangeScanCreateRequest> createSupplier
+    RequestSpan scanSpan,
+    CreateRequestFactory createSupplier
   ) {
     final AtomicLong itemsStreamed = new AtomicLong();
 
@@ -177,7 +212,7 @@ public class RangeScanOrchestrator {
 
     List<Flux<CoreRangeScanItem>> partitionStreams = new ArrayList<>(numPartitions);
     for (short partition : partitions) {
-      partitionStreams.add(streamForPartition(partition, createSupplier, options));
+      partitionStreams.add(streamForPartitionWithSpan(partition, createSupplier, options, scanSpan));
     }
 
     Flux<CoreRangeScanItem> stream = concurrency == 1
@@ -228,14 +263,35 @@ public class RangeScanOrchestrator {
     return result;
   }
 
+  /**
+   * Wraps the partition's stream in a span that lasts until the stream terminates,
+   * including any restarts.
+   * The span is not created until the stream is subscribed,
+   * so a sampling scan that reaches its limit early creates no spans for partitions it never scans.
+   */
+  private Flux<CoreRangeScanItem> streamForPartitionWithSpan(
+    short partition,
+    CreateRequestFactory createSupplier,
+    CoreScanOptions options,
+    RequestSpan scanSpan
+  ) {
+    return Flux.defer(() -> {
+      RequestSpan partitionSpan = core.context().coreResources().requestTracer()
+        .requestSpan(TracingIdentifiers.SPAN_RANGE_SCAN_PARTITION, scanSpan);
+      return streamForPartition(partition, createSupplier, options, partitionSpan)
+        .doFinally(signal -> partitionSpan.end());
+    });
+  }
+
   private Flux<CoreRangeScanItem> streamForPartition(final short partition,
-                                                     final BiFunction<Short, byte[], RangeScanCreateRequest> createSupplier,
-                                                     final CoreScanOptions options) {
+                                                     final CreateRequestFactory createSupplier,
+                                                     final CoreScanOptions options,
+                                                     final RequestSpan partitionSpan) {
     final AtomicReference<byte[]> lastStreamed = new AtomicReference<>();
     final AtomicBoolean needToCancel = new AtomicBoolean(false);
 
     return Flux.defer(() -> {
-        RangeScanCreateRequest request = createSupplier.apply(partition, lastStreamed.get());
+        RangeScanCreateRequest request = createSupplier.create(partition, lastStreamed.get(), partitionSpan);
         core.send(request);
         Flux<CoreRangeScanItem> inner = Reactor
           .wrap(request, request.response(), true)
@@ -244,10 +300,10 @@ public class RangeScanOrchestrator {
             if (res.status().success()) {
               request.context().logicallyComplete();
               if (needToCancel.get()) {
-                return cancel(res.rangeScanId(), partition, options)
+                return cancel(res.rangeScanId(), partition, options, partitionSpan)
                   .thenMany(Flux.empty());
               }
-              return continueScan(partition, res.rangeScanId(), options, needToCancel);
+              return continueScan(partition, res.rangeScanId(), options, needToCancel, partitionSpan);
             }
 
             final KeyValueErrorContext errorContext = KeyValueErrorContext.completedRequest(request, res);
@@ -282,14 +338,15 @@ public class RangeScanOrchestrator {
   private Flux<CoreRangeScanItem> continueScan(final short partition,
                                                final CoreRangeScanId id,
                                                final CoreScanOptions options,
-                                               final AtomicBoolean needToCancel) {
+                                               final AtomicBoolean needToCancel,
+                                               final RequestSpan partitionSpan) {
 
     final AtomicBoolean complete = new AtomicBoolean(false);
 
     return Flux
       .defer(() -> {
           RangeScanContinueRequest request = new RangeScanContinueRequest(id,
-              Sinks.many().unicast().onBackpressureBuffer(), null, options, partition, core.context(), collectionIdentifier);
+              Sinks.many().unicast().onBackpressureBuffer(), null, options, partition, core.context(), collectionIdentifier, partitionSpan);
         core.send(request);
         return Reactor
           .wrap(request, request.response(), true)
@@ -299,7 +356,7 @@ public class RangeScanOrchestrator {
               if (needToCancel.get()) {
                 complete.set(true);
                 request.context().logicallyComplete();
-                return cancel(id, partition, options)
+                return cancel(id, partition, options, partitionSpan)
                   .thenMany(Flux.empty());
               }
               return res.items()
@@ -350,7 +407,8 @@ public class RangeScanOrchestrator {
   private Mono<Void> cancel(
     CoreRangeScanId scanId,
     short partition,
-    CoreScanOptions options
+    CoreScanOptions options,
+    RequestSpan partitionSpan
   ) {
     return Mono.defer(() -> {
         RangeScanCancelRequest cancelRequest = new RangeScanCancelRequest(
@@ -358,7 +416,8 @@ public class RangeScanOrchestrator {
           options,
           partition,
           core.context(),
-          collectionIdentifier
+          collectionIdentifier,
+          partitionSpan
         );
         core.send(cancelRequest);
         cancelRequest.response().whenComplete((r, t) -> cancelRequest.context().logicallyComplete(t));

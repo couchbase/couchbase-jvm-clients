@@ -17,10 +17,13 @@
 package com.couchbase.client.core.kv;
 
 import com.couchbase.client.core.api.shared.CoreMutationState;
+import com.couchbase.client.core.cnc.RequestSpan;
+import com.couchbase.client.core.cnc.TracingIdentifiers;
 import com.couchbase.client.core.endpoint.http.CoreCommonOptions;
 import com.couchbase.client.core.env.CoreEnvironment;
 import com.couchbase.client.core.error.FeatureNotAvailableException;
 import com.couchbase.client.core.error.InvalidArgumentException;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
@@ -28,6 +31,7 @@ import reactor.core.publisher.Flux;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -41,6 +45,9 @@ import static com.couchbase.client.core.util.CbStrings.MAX_CODE_POINT_AS_STRING;
 import static com.couchbase.client.core.util.CbStrings.MIN_CODE_POINT_AS_STRING;
 import static java.util.Collections.emptyMap;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static java.util.stream.Collectors.toList;
 import static java.util.stream.Collectors.toSet;
@@ -144,6 +151,85 @@ class RangeScanOrchestratorTest {
     options.concurrency = 4;
     List<CoreRangeScanItem> result = orchestrator.runSamplingScan(new TestSamplingScan(10), options);
     assertEquals(10, result.size());
+  }
+
+  @Test
+  void rangeScanSpansFollowRfc() {
+    RecordingRequestTracer tracer = new RecordingRequestTracer();
+    OrchestratorProxy orchestrator = new OrchestratorProxy(ENVIRONMENT, true, partitionsWithItems(4, 3), Duration.ZERO, tracer);
+    RequestSpan userSpan = tracer.requestSpan("user", null);
+
+    TestScanOptions options = new TestScanOptions();
+    options.commons = CoreCommonOptions.of(null, null, userSpan);
+    orchestrator.runRangeScan(new TestRangeScan(), options);
+
+    assertScanSpanTree(tracer, userSpan, 4);
+  }
+
+  @Test
+  void samplingScanSpansFollowRfc() {
+    RecordingRequestTracer tracer = new RecordingRequestTracer();
+    OrchestratorProxy orchestrator = new OrchestratorProxy(ENVIRONMENT, true, partitionsWithItems(4, 3), Duration.ZERO, tracer);
+    RequestSpan userSpan = tracer.requestSpan("user", null);
+
+    TestScanOptions options = new TestScanOptions();
+    options.commons = CoreCommonOptions.of(null, null, userSpan);
+    TestSamplingScan samplingScan = new TestSamplingScan(100);
+    orchestrator.runSamplingScan(samplingScan, options);
+
+    assertScanSpanTree(tracer, userSpan, 4);
+  }
+
+  @Test
+  void samplingScanCreatesNoSpansForPartitionsItNeverScans() {
+    RecordingRequestTracer tracer = new RecordingRequestTracer();
+    OrchestratorProxy orchestrator = new OrchestratorProxy(ENVIRONMENT, true, partitionsWithItems(4, 3), Duration.ZERO, tracer);
+
+    // Limit is reached while scanning the first partition.
+    orchestrator.runSamplingScan(new TestSamplingScan(2), new TestScanOptions());
+
+    assertScanSpanTree(tracer, null, 1);
+  }
+
+  /**
+   * Verifies the span tree that RFC 73 specifies: the caller's span, then one range_scan span,
+   * then one range_scan_partition span per scanned partition, with each partition's request spans under it.
+   */
+  private static void assertScanSpanTree(
+    RecordingRequestTracer tracer,
+    @Nullable RequestSpan userSpan,
+    int expectedPartitionSpans
+  ) {
+    List<RecordingRequestTracer.RecordedSpan> scanSpans = tracer.spansNamed(TracingIdentifiers.SPAN_RANGE_SCAN);
+    assertEquals(1, scanSpans.size());
+    RecordingRequestTracer.RecordedSpan scanSpan = scanSpans.get(0);
+    assertSame(userSpan, scanSpan.parent);
+    assertTrue(scanSpan.ended, "range_scan span should be ended");
+
+    List<RecordingRequestTracer.RecordedSpan> partitionSpans = tracer.spansNamed(TracingIdentifiers.SPAN_RANGE_SCAN_PARTITION);
+    assertEquals(expectedPartitionSpans, partitionSpans.size());
+    for (RecordingRequestTracer.RecordedSpan partitionSpan : partitionSpans) {
+      assertSame(scanSpan, partitionSpan.parent);
+      assertTrue(partitionSpan.ended, "range_scan_partition span should be ended");
+    }
+
+    List<RecordingRequestTracer.RecordedSpan> createSpans = tracer.spansNamed(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CREATE);
+    List<RecordingRequestTracer.RecordedSpan> continueSpans = tracer.spansNamed(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CONTINUE);
+    assertEquals(expectedPartitionSpans, createSpans.size());
+    assertFalse(continueSpans.isEmpty());
+
+    List<RecordingRequestTracer.RecordedSpan> requestSpans = new ArrayList<>(createSpans);
+    requestSpans.addAll(continueSpans);
+    requestSpans.addAll(tracer.spansNamed(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CANCEL));
+    for (RecordingRequestTracer.RecordedSpan requestSpan : requestSpans) {
+      assertTrue(partitionSpans.contains(requestSpan.parent), requestSpan + " span should be a child of a partition span");
+    }
+
+    // Each partition's create span is under that partition's own span.
+    assertEquals(
+      partitionSpans.stream().map(it -> (RequestSpan) it).collect(toSet()),
+      createSpans.stream().map(it -> it.parent).collect(toSet())
+    );
   }
 
   @Test
