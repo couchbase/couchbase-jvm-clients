@@ -37,9 +37,16 @@ public class CoreRangeScanId {
     return bytes.clone();
   }
 
+  /**
+   * Returns the ID as a hex string with a "0x" prefix.
+   */
+  public String toHexString() {
+    return "0x" + ByteBufUtil.hexDump(bytes);
+  }
+
   @Override
   public String toString() {
-    return "CoreRangeScanId{0x" + ByteBufUtil.hexDump(bytes) + '}';
+    return "CoreRangeScanId{" + toHexString() + '}';
   }
 
 }
