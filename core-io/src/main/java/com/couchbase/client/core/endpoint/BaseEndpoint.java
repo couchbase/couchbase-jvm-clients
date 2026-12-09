@@ -42,6 +42,7 @@ import com.couchbase.client.core.deps.io.netty.channel.ChannelOption;
 import com.couchbase.client.core.deps.io.netty.channel.ChannelPipeline;
 import com.couchbase.client.core.deps.io.netty.channel.WriteBufferWaterMark;
 import com.couchbase.client.core.deps.io.netty.channel.epoll.EpollChannelOption;
+import com.couchbase.client.core.deps.io.netty.handler.ssl.SslHandler;
 import com.couchbase.client.core.diagnostics.EndpointDiagnostics;
 import com.couchbase.client.core.diagnostics.InternalEndpointDiagnostics;
 import com.couchbase.client.core.env.CoreEnvironment;
@@ -439,6 +440,7 @@ public abstract class BaseEndpoint implements Endpoint {
         attemptStarted.set(true);
         ChannelFuture connectFuture = channelBootstrap.connect();
         return channelFutureIntoMono(connectFuture)
+          .flatMap(this::awaitTlsHandshakeIfHttp)
           // Netty completes this "connect" future immediately _prior_ to calling channelActive.
           // Publishing on a different scheduler ensures any writes triggered by "connect"
           // happen _after_ Netty calls channelActive. This is important because some requests
@@ -904,6 +906,22 @@ public abstract class BaseEndpoint implements Endpoint {
         completableFuture.cancel(false);
       }
     });
+  }
+
+  // A connection is only ready for operations once TLS is up.
+  private Mono<Channel> awaitTlsHandshakeIfHttp(final Channel channel) {
+    SslHandler sslHandler = channel.pipeline().get(SslHandler.class);
+    // KV's connect already waits for this (its HELLO can't complete before the handshake).
+    if (serviceType == ServiceType.KV || sslHandler == null) {
+      return Mono.just(channel);
+    }
+    return Mono.create(sink -> sslHandler.handshakeFuture().addListener(f -> {
+      if (f.isSuccess()) {
+        sink.success(channel);
+      } else {
+        sink.error(f.cause());
+      }
+    }));
   }
 
   /**
