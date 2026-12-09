@@ -24,9 +24,13 @@ import com.couchbase.client.core.env.CoreEnvironment;
 import com.couchbase.client.core.error.FeatureNotAvailableException;
 import com.couchbase.client.core.error.InternalServerFailureException;
 import com.couchbase.client.core.error.InvalidArgumentException;
+import com.couchbase.client.core.msg.ResponseStatus;
+import com.couchbase.client.core.msg.kv.RangeScanCreateRequest;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.reactivestreams.Subscription;
 import reactor.core.publisher.Flux;
 
@@ -34,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -51,11 +56,14 @@ import static com.couchbase.client.core.util.CbStrings.MAX_CODE_POINT_AS_STRING;
 import static com.couchbase.client.core.util.CbStrings.MIN_CODE_POINT_AS_STRING;
 import static com.couchbase.client.test.Util.waitUntilCondition;
 import static java.util.Collections.emptyMap;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static java.util.stream.Collectors.toList;
 import static java.util.stream.Collectors.toSet;
 
@@ -515,6 +523,116 @@ class RangeScanOrchestratorTest {
     );
   }
 
+  @Test
+  void rangeScanRestartedAfterNotMyVbucketResumesAfterLastStreamedKey() {
+    OrchestratorProxy orchestrator = newProxy(mapOf(
+      (short) 0, itemsWithKeys("a", "b", "c", "d", "e"),
+      (short) 1, itemsWithKeys("f", "g")
+    ));
+    orchestrator.failContinue((short) 0, 2, ResponseStatus.NOT_MY_VBUCKET);
+
+    TestRangeScan rangeScan = new TestRangeScan(
+      new CoreScanTerm("a", false), // inclusive
+      new CoreScanTerm("z", true) // exclusive
+    );
+    List<CoreRangeScanItem> result = orchestrator.runRangeScan(rangeScan, new TestScanOptions());
+
+    assertEquals(
+      listOf("a", "b", "c", "d", "e", "f", "g"),
+      result.stream().map(CoreRangeScanItem::key).collect(toList())
+    );
+
+    List<RangeScanCreateRequest> partition0Creates = orchestrator.createRequests().stream()
+      .filter(req -> req.partition() == 0)
+      .collect(toList());
+    assertEquals(2, partition0Creates.size());
+
+    RangeScanCreateRequest original = partition0Creates.get(0);
+    assertArrayEquals(bytes("a"), original.startTerm());
+    assertFalse(original.startExclusive());
+
+    RangeScanCreateRequest restarted = partition0Creates.get(1);
+    assertArrayEquals(bytes("b"), restarted.startTerm());
+    assertTrue(restarted.startExclusive());
+    assertArrayEquals(bytes("z"), restarted.endTerm());
+    assertTrue(restarted.endExclusive());
+  }
+
+  /**
+   * If the last streamed key is the inclusive "to" term, resuming would send an empty range
+   * (exclusive start, inclusive end, same key). The partition is done, so don't restart it.
+   */
+  @Test
+  void rangeScanRestartedAfterStreamingInclusiveEndTermIsNotResumed() {
+    OrchestratorProxy orchestrator = newProxy(mapOf(
+      (short) 0, itemsWithKeys("a", "b", "c", "d"),
+      (short) 1, itemsWithKeys("e")
+    ));
+    orchestrator.failContinue((short) 0, 3, ResponseStatus.NOT_MY_VBUCKET);
+
+    TestRangeScan rangeScan = new TestRangeScan(
+      new CoreScanTerm("a", false), // inclusive
+      new CoreScanTerm("c", false) // inclusive
+    );
+    List<CoreRangeScanItem> result = orchestrator.runRangeScan(rangeScan, new TestScanOptions());
+
+    assertEquals(
+      listOf("a", "b", "c"),
+      result.stream().map(CoreRangeScanItem::key).collect(toList())
+    );
+    assertEquals(
+      1,
+      orchestrator.createRequests().stream().filter(req -> req.partition() == 0).count()
+    );
+  }
+
+  /**
+   * RFC 73: In a sampling scan, these continue failures end the partition's substream
+   * without a retry, and without failing the overall scan.
+   */
+  @ParameterizedTest
+  @EnumSource(value = ResponseStatus.class, names = {"NOT_MY_VBUCKET", "NOT_FOUND", "NO_ACCESS", "UNKNOWN_COLLECTION", "CANCELED"})
+  void samplingScanDoesNotRetryFailedPartition(ResponseStatus status) {
+    OrchestratorProxy orchestrator = newProxy(mapOf(
+      (short) 0, itemsWithKeys("a", "b", "c", "d", "e"),
+      (short) 1, itemsWithKeys("f", "g")
+    ));
+    orchestrator.failContinue((short) 0, 2, status);
+
+    List<CoreRangeScanItem> result = orchestrator.runSamplingScan(new TestSamplingScan(100), new TestScanOptions());
+
+    assertEquals(
+      listOf("a", "b", "f", "g"),
+      result.stream().map(CoreRangeScanItem::key).collect(toList())
+    );
+    assertEquals(
+      listOf((short) 0, (short) 1),
+      orchestrator.createRequests().stream().map(RangeScanCreateRequest::partition).collect(toList())
+    );
+    assertNull(orchestrator.createRequests().get(0).startTerm());
+  }
+
+  @Test
+  void samplingScanFailsOnFatalContinueStatus() {
+    OrchestratorProxy orchestrator = newProxy(mapOf(
+      (short) 0, itemsWithKeys("a", "b", "c"),
+      (short) 1, itemsWithKeys("d")
+    ));
+    orchestrator.failContinue((short) 0, 1, ResponseStatus.INVALID_REQUEST);
+
+    assertThrows(InvalidArgumentException.class, () -> orchestrator.runSamplingScan(new TestSamplingScan(100), new TestScanOptions()));
+  }
+
+  private static List<CoreRangeScanItem> itemsWithKeys(String... keys) {
+    return Arrays.stream(keys)
+      .map(key -> CoreRangeScanItem.keyOnly(bytes(key)))
+      .collect(toList());
+  }
+
+  private static byte[] bytes(String s) {
+    return s.getBytes(UTF_8);
+  }
+
   private static Map<Short, List<CoreRangeScanItem>> partitionsWithItems(int numPartitions, int itemsPerPartition) {
     Map<Short, List<CoreRangeScanItem>> result = new HashMap<>();
     for (short i = 0; i < numPartitions; i++) {
@@ -578,15 +696,32 @@ class RangeScanOrchestratorTest {
   }
 
   class TestRangeScan implements CoreRangeScan {
+    private final CoreScanTerm from;
+    private final CoreScanTerm to;
+
+    TestRangeScan() {
+      this(
+        new CoreScanTerm(MIN_CODE_POINT_AS_STRING, false),
+        new CoreScanTerm(MAX_CODE_POINT_AS_STRING, false)
+      );
+    }
+
+    TestRangeScan(
+      CoreScanTerm from,
+      CoreScanTerm to
+    ) {
+      this.from = from;
+      this.to = to;
+    }
 
     @Override
     public CoreScanTerm from() {
-      return new CoreScanTerm(MIN_CODE_POINT_AS_STRING, false);
+      return from;
     }
 
     @Override
     public CoreScanTerm to() {
-      return new CoreScanTerm(MAX_CODE_POINT_AS_STRING, false);
+      return to;
     }
   }
 
