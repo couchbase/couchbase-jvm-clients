@@ -174,7 +174,7 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
   @Stability.Internal
   public void markInflight() {
     PeriodicStatsCollector periodicStats = ctx.core().coreResources().periodicStats();
-    if (!periodicStats.enabled() || !INFLIGHT_UPDATER.compareAndSet(this, INFLIGHT_NOT_COUNTED, INFLIGHT_COUNTED)) {
+    if (!periodicStats.enabled() || !periodicStats.perf.inflight || !INFLIGHT_UPDATER.compareAndSet(this, INFLIGHT_NOT_COUNTED, INFLIGHT_COUNTED)) {
       return;
     }
     periodicStats.inflightStarted();
@@ -251,7 +251,7 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
       return null;
     }
     PeriodicStatsCollector periodicStats = core.coreResources().periodicStats();
-    return periodicStats.enabled() ? periodicStats : null;
+    return periodicStats.enabled() && periodicStats.perf.callbackTiming ? periodicStats : null;
   }
 
   // Completing the response runs the callbacks attached to it, on this thread: the SDK's (e.g. logicallyComplete) and,
