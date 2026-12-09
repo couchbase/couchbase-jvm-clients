@@ -243,6 +243,23 @@ class RangeScanOrchestratorTest {
   }
 
   @Test
+  void samplingScanUsesOneSeedForEveryPartitionWhenUserGivesNone() {
+    RecordingRequestTracer tracer = new RecordingRequestTracer();
+    OrchestratorProxy orchestrator = new OrchestratorProxy(ENVIRONMENT, true, partitionsWithItems(4, 3), Duration.ZERO, tracer);
+
+    orchestrator.runSamplingScan(new TestSamplingScan(100), new TestScanOptions());
+
+    Object seed = onlySpanNamed(tracer, TracingIdentifiers.SPAN_RANGE_SCAN).attributes.get("seed");
+    assertTrue(seed instanceof Long && (Long) seed >= 0, "range_scan span should record a non-negative seed, but got: " + seed);
+
+    List<RecordingRequestTracer.RecordedSpan> createSpans = tracer.spansNamed(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CREATE);
+    assertEquals(4, createSpans.size());
+    for (RecordingRequestTracer.RecordedSpan createSpan : createSpans) {
+      assertEquals(seed, createSpan.attributes.get("seed"));
+    }
+  }
+
+  @Test
   void samplingScanCreatesNoSpansForPartitionsItNeverScans() {
     RecordingRequestTracer tracer = new RecordingRequestTracer();
     OrchestratorProxy orchestrator = new OrchestratorProxy(ENVIRONMENT, true, partitionsWithItems(4, 3), Duration.ZERO, tracer);

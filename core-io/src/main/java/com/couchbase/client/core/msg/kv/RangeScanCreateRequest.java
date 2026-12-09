@@ -47,7 +47,6 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Random;
 
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.Datatype.JSON;
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.Opcode.RANGE_SCAN_CREATE;
@@ -62,8 +61,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeScanCreateResponse>
   implements ThresholdLoggingExemptRequest {
-
-  private static final Random random = new Random();
 
   private final byte[] startTerm;
   private final boolean startExclusive;
@@ -89,7 +86,7 @@ public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeS
       rangeScan.to().id().getBytes(UTF_8),
       rangeScan.to().exclusive(),
       0,
-      Optional.empty(),
+      0,
       options.idsOnly(),
       options.commonOptions().timeout().orElse(ctx.environment().timeoutConfig().kvScanTimeout()),
       ctx,
@@ -100,7 +97,11 @@ public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeS
       Optional.ofNullable(consistencyMap.get(partition)));
   }
 
+  /**
+   * @param seed The seed for the whole scan. Must not be negative; the server drops the connection if it is.
+   */
   public static RangeScanCreateRequest forSamplingScan(CoreSamplingScan samplingScan,
+                                                       long seed,
                                                        CoreScanOptions options,
                                                        short partition,
                                                        CoreContext ctx,
@@ -113,7 +114,7 @@ public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeS
       null,
       false,
       samplingScan.limit(),
-      samplingScan.seed(),
+      seed,
       options.idsOnly(),
       options.commonOptions().timeout().orElse(ctx.environment().timeoutConfig().kvScanTimeout()),
       ctx,
@@ -125,7 +126,7 @@ public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeS
   }
 
   private RangeScanCreateRequest(byte[] startTerm, boolean startExclusive, byte[] endTerm,
-                                 boolean endExclusive, long limit, Optional<Long> seed, boolean keyOnly,
+                                 boolean endExclusive, long limit, long seed, boolean keyOnly,
                                  Duration timeout, CoreContext ctx, RetryStrategy retryStrategy,
                                  CollectionIdentifier collectionIdentifier, RequestSpan span, short partition,
                                  Optional<MutationToken> mutationToken) {
@@ -137,9 +138,7 @@ public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeS
     this.limit = limit;
     this.keyOnly = keyOnly;
     this.mutationToken = mutationToken;
-
-    // Server drops connection if seed is negative. Force positive by clearing sign bit.
-    this.seed = seed.orElse(random.nextLong()) & 0x7fffffffffffffffL;
+    this.seed = seed;
 
     if (span != null && !CbTracing.isInternalSpan(span)) {
       TracingDecorator tip = ctx.coreResources().tracingDecorator();
@@ -156,7 +155,7 @@ public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeS
       } else {
         tip.provideLowCardinalityAttr(TracingAttribute.RANGE_SCAN_TYPE, span, "sampling");
         tip.provideAttr(TracingAttribute.RANGE_SCAN_LIMIT, span, limit);
-        tip.provideAttr(TracingAttribute.RANGE_SCAN_SEED, span, this.seed);
+        tip.provideAttr(TracingAttribute.RANGE_SCAN_SEED, span, seed);
       }
     }
   }
