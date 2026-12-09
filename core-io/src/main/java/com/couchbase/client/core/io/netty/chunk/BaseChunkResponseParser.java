@@ -105,6 +105,9 @@ public abstract class BaseChunkResponseParser<H extends ChunkHeader, ROW extends
 
   private volatile HttpResponse responseHeader;
 
+  // Whether periodic stats has recorded a stream error for the current response.
+  private boolean streamErrorRecorded;
+
   public final void cleanup() {
     if (parser != null) {
       parser.close();
@@ -112,6 +115,7 @@ public abstract class BaseChunkResponseParser<H extends ChunkHeader, ROW extends
     parser = null;
     decodingFailure = null;
     headerComplete = false;
+    streamErrorRecorded = false;
     doCleanup();
   }
 
@@ -294,6 +298,17 @@ public abstract class BaseChunkResponseParser<H extends ChunkHeader, ROW extends
     // and emitting to a sink that has already ended would report the cause as a dropped error.
     rowSink.tryEmitError(cause);
     trailer.tryEmitError(cause);
+    maybeRecordStreamError(cause);
+  }
+
+  // Errors before the request succeeds are recorded when the request fails (or not at all, if it's retried).
+  private void maybeRecordStreamError(Throwable t) {
+    RequestContext ctx = requestContext;
+    if (streamErrorRecorded || ctx == null || !ctx.request().succeeded()) {
+      return;
+    }
+    streamErrorRecorded = true;
+    ctx.core().coreResources().periodicStats().recordStreamError(ctx.request(), t);
   }
 
   @Override
@@ -338,6 +353,7 @@ public abstract class BaseChunkResponseParser<H extends ChunkHeader, ROW extends
    */
   protected void failRows(Throwable t) {
     rowSink.emitError(t, emitFailureHandler());
+    maybeRecordStreamError(t);
   }
 
   /**

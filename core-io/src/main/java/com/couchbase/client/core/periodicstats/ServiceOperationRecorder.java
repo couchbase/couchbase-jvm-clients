@@ -75,12 +75,17 @@ final class ServiceOperationRecorder {
   void record(@Nullable String errorName, long latencyMicros, long serverMicros) {
     ops.increment();
     if (errorName != null) {
-      errors.computeIfAbsent(errorName, k -> new LongAdder()).increment();
+      recordError(errorName);
     }
     client.record(latencyMicros);
     if (server != null && serverMicros > 0) {
       server.record(serverMicros);
     }
+  }
+
+  // An error with no attempt: see PeriodicStatsCollector.recordStreamError.
+  void recordError(String errorName) {
+    errors.computeIfAbsent(errorName, k -> new LongAdder()).increment();
   }
 
   // Phases are final by now: the request has completed (RequestContext.Phase.DONE).
