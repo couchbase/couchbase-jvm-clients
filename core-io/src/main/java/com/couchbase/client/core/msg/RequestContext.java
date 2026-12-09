@@ -443,7 +443,11 @@ public class RequestContext extends CoreContext {
 
   private boolean phaseTimingsEnabled() {
     Core core = core();
-    return core != null && core.coreResources().periodicStats().enabled();
+    if (core == null) {
+      return false;
+    }
+    PeriodicStatsCollector periodicStats = core.coreResources().periodicStats();
+    return periodicStats.enabled() && periodicStats.perf.phases;
   }
 
   private static AtomicLongFieldUpdater<RequestContext> phaseNanosUpdater(Phase phase) {
@@ -476,7 +480,11 @@ public class RequestContext extends CoreContext {
   @Stability.Internal
   public void attemptStarted(long startNanos) {
     Core core = core();
-    if (core == null || !core.coreResources().periodicStats().enabled()) {
+    if (core == null) {
+      return;
+    }
+    PeriodicStatsCollector periodicStats = core.coreResources().periodicStats();
+    if (!periodicStats.enabled() || !periodicStats.perf.recordOperation) {
       return;
     }
     // Normally closed already, by a retry.  Count it if not.

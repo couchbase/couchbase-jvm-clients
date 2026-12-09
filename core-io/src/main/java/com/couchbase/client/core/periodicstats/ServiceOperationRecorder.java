@@ -52,11 +52,11 @@ final class ServiceOperationRecorder {
   private final LongAdder ops = new LongAdder();
   private final ConcurrentHashMap<String, LongAdder> errors = new ConcurrentHashMap<>();
   // Records application latency.
-  private final LatencyRecorder client = new LatencyRecorder(true);
+  private final LatencyRecorder client;
   // Records server_duration (KV only).
   private final @Nullable LatencyRecorder server;
   // Records callback time (see Window.ServiceOps.callback).  Every request, not just counted operations.
-  private final LatencyRecorder callback = new LatencyRecorder(true);
+  private final LatencyRecorder callback;
   // Max nanos per Window.ReqPhase.  Reset by harvest().
   private final AtomicLongArray reqPhaseMaxNanos = new AtomicLongArray(ReqPhase.VALUES.length);
   private final boolean srvReported;
@@ -65,8 +65,10 @@ final class ServiceOperationRecorder {
   private long opsHarvested;
   private final Map<String, Long> errorsHarvested = new HashMap<>();
 
-  ServiceOperationRecorder(boolean recordServerLatency) {
-    this.server = recordServerLatency ? new LatencyRecorder(false) : null;
+  ServiceOperationRecorder(boolean recordServerLatency, PerfToggles perf) {
+    this.client = new LatencyRecorder(true, perf);
+    this.callback = new LatencyRecorder(true, perf);
+    this.server = recordServerLatency ? new LatencyRecorder(false, perf) : null;
     this.srvReported = recordServerLatency;
   }
 
@@ -165,14 +167,24 @@ final class ServiceOperationRecorder {
     // Exact max, since the histogram's is rounded to a bucket boundary.
     private final AtomicReference<@Nullable Max> max = new AtomicReference<>();
     private final boolean trackMaxTime;
+    // THROWAWAY: perf regression hunt.
+    private final boolean histograms;
+    private final boolean exactMax;
 
-    LatencyRecorder(boolean trackMaxTime) {
+    LatencyRecorder(boolean trackMaxTime, PerfToggles perf) {
       this.trackMaxTime = trackMaxTime;
+      this.histograms = perf.histograms;
+      this.exactMax = perf.exactMax;
     }
 
     void record(long micros) {
       long value = Math.max(0, micros);
-      histogram.recordValue(value);
+      if (histograms) {
+        histogram.recordValue(value);
+      }
+      if (!exactMax) {
+        return;
+      }
 
       // Only allocates, and reads the wall clock, on a new max.  Strictly greater, so the first time is kept.
       Max current = max.get();

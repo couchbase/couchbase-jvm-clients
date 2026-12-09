@@ -72,6 +72,8 @@ public class PeriodicStatsCollector {
   private final @Nullable EventBus eventBus;
   private final @Nullable Scheduler scheduler;
   private final boolean enabled;
+  // THROWAWAY: perf regression hunt.
+  public final PerfToggles perf;
 
   // Indexed by ServiceType ordinal.  Created on a service's first operation, so unused services cost nothing.
   private final AtomicReferenceArray<@Nullable ServiceOperationRecorder> operations = new AtomicReferenceArray<>(SERVICE_TYPES.length);
@@ -117,6 +119,10 @@ public class PeriodicStatsCollector {
     this.eventBus = requireNonNull(eventBus);
     this.scheduler = requireNonNull(scheduler);
     this.enabled = config.mode() != PeriodicStatsConfig.Mode.DISABLED;
+    this.perf = PerfToggles.fromSystemProperties();
+    if (enabled && !perf.allOn()) {
+      logger.info("Periodic stats perf toggles: {}", perf);
+    }
   }
 
   private PeriodicStatsCollector() {
@@ -124,6 +130,7 @@ public class PeriodicStatsCollector {
     this.eventBus = null;
     this.scheduler = null;
     this.enabled = false;
+    this.perf = PerfToggles.fromSystemProperties();
   }
 
   public static PeriodicStatsCollector disabled() {
@@ -138,7 +145,7 @@ public class PeriodicStatsCollector {
   // From RequestContext.closeAttempt: a retry, or the request completing.
   // latencyNanos: send to response (or to the close, if no response).  serverMicros: server-reported, or 0 if none.
   public void recordAttempt(Request<?> request, long latencyNanos, long serverMicros) {
-    if (!enabled || request.housekeeping()) {
+    if (!enabled || !perf.recordOperation || request.housekeeping()) {
       return;
     }
     ServiceType type = request.serviceTypeOrNull();
@@ -158,7 +165,7 @@ public class PeriodicStatsCollector {
   // failed after the request had already succeeded at its first response (e.g. a server error in the rows, or the
   // connection closed mid-stream); the caller ensures at most one per request.
   public void recordError(Request<?> request, Throwable err) {
-    if (!enabled || request.housekeeping()) {
+    if (!enabled || !perf.errorNames || request.housekeeping()) {
       return;
     }
     ServiceType type = request.serviceTypeOrNull();
@@ -177,7 +184,7 @@ public class PeriodicStatsCollector {
 
   // Once per request, when it completes (BaseRequest succeed/fail/cancel), so its phases are final.
   public void recordRequestPhases(Request<?> request) {
-    if (!enabled || request.housekeeping()) {
+    if (!enabled || !perf.phases || request.housekeeping()) {
       return;
     }
     ServiceType type = request.serviceTypeOrNull();
@@ -218,7 +225,7 @@ public class PeriodicStatsCollector {
     ServiceOperationRecorder recorder = operations.get(index);
     if (recorder == null) {
       // Only KV reports server durations.
-      operations.compareAndSet(index, null, new ServiceOperationRecorder(type == ServiceType.KV));
+      operations.compareAndSet(index, null, new ServiceOperationRecorder(type == ServiceType.KV, perf));
       recorder = operations.get(index);
     }
     return requireNonNull(recorder);
@@ -332,10 +339,12 @@ public class PeriodicStatsCollector {
       logger.warn("Failed to start periodic stats collection; periodic stats will not be available", e);
     }
 
-    try {
-      sampleTask = requireNonNull(scheduler).schedulePeriodically(this::sample, SAMPLE_MILLIS, SAMPLE_MILLIS, TimeUnit.MILLISECONDS);
-    } catch (RuntimeException e) {
-      logger.warn("Failed to start periodic stats sampling; peak values will not be available", e);
+    if (perf.sampler) {
+      try {
+        sampleTask = requireNonNull(scheduler).schedulePeriodically(this::sample, SAMPLE_MILLIS, SAMPLE_MILLIS, TimeUnit.MILLISECONDS);
+      } catch (RuntimeException e) {
+        logger.warn("Failed to start periodic stats sampling; peak values will not be available", e);
+      }
     }
   }
 
