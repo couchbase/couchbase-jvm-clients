@@ -18,6 +18,7 @@ package com.couchbase.client.core.msg.kv;
 
 import com.couchbase.client.core.CoreContext;
 import com.couchbase.client.core.annotation.Stability;
+import com.couchbase.client.core.cnc.RequestSpan;
 import com.couchbase.client.core.cnc.TracingIdentifiers;
 import com.couchbase.client.core.deps.io.netty.buffer.ByteBuf;
 import com.couchbase.client.core.deps.io.netty.buffer.ByteBufAllocator;
@@ -28,6 +29,7 @@ import com.couchbase.client.core.kv.CoreRangeScanId;
 import com.couchbase.client.core.kv.CoreScanOptions;
 import com.couchbase.client.core.msg.ResponseStatus;
 import com.couchbase.client.core.msg.ThresholdLoggingExemptRequest;
+import org.jspecify.annotations.Nullable;
 
 
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.Opcode.RANGE_SCAN_CANCEL;
@@ -47,7 +49,8 @@ public class RangeScanCancelRequest extends PredeterminedPartitionRequest<RangeS
                                 CoreScanOptions options,
                                 short partition,
                                 CoreContext ctx,
-                                CollectionIdentifier collectionIdentifier ) {
+                                CollectionIdentifier collectionIdentifier,
+                                @Nullable RequestSpan parentSpan) {
 
     super(
       partition,
@@ -56,7 +59,7 @@ public class RangeScanCancelRequest extends PredeterminedPartitionRequest<RangeS
       options.commonOptions().retryStrategy().orElse(ctx.environment().retryStrategy()),
       null,
       collectionIdentifier,
-      ctx.coreResources().requestTracer().requestSpan(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CANCEL, options.commonOptions().parentSpan().orElse(null)));
+      ctx.coreResources().requestTracer().requestSpan(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CANCEL, parentSpan));
     this.id = id;
   }
 

@@ -17,6 +17,7 @@
 package com.couchbase.client.core.msg.kv;
 
 import com.couchbase.client.core.CoreContext;
+import com.couchbase.client.core.cnc.RequestSpan;
 import com.couchbase.client.core.cnc.TracingIdentifiers;
 import com.couchbase.client.core.deps.io.netty.buffer.ByteBuf;
 import com.couchbase.client.core.deps.io.netty.buffer.ByteBufAllocator;
@@ -28,6 +29,7 @@ import com.couchbase.client.core.kv.CoreRangeScanItem;
 import com.couchbase.client.core.kv.CoreScanOptions;
 import com.couchbase.client.core.msg.ResponseStatus;
 import com.couchbase.client.core.msg.ThresholdLoggingExemptRequest;
+import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Sinks;
 
 
@@ -55,7 +57,8 @@ public class RangeScanContinueRequest extends PredeterminedPartitionRequest<Rang
                                   CoreScanOptions options,
                                   short partition,
                                   CoreContext ctx,
-                                  CollectionIdentifier collectionIdentifier ) {
+                                  CollectionIdentifier collectionIdentifier,
+                                  @Nullable RequestSpan parentSpan) {
 
     super(
       partition,
@@ -64,7 +67,7 @@ public class RangeScanContinueRequest extends PredeterminedPartitionRequest<Rang
       options.commonOptions().retryStrategy().orElse(ctx.environment().retryStrategy()),
       key,
       collectionIdentifier,
-      ctx.coreResources().requestTracer().requestSpan(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CONTINUE, options.commonOptions().parentSpan().orElse(null)));
+      ctx.coreResources().requestTracer().requestSpan(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CONTINUE, parentSpan));
     this.id = id;
     this.itemLimit = options.batchItemLimit();
     this.byteLimit = options.batchByteLimit();
