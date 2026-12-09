@@ -145,19 +145,40 @@ public class PeriodicStatsCollector {
       return; // Virtual service (transactions): not shown.
     }
     try {
-      String errorName = null;
-      if (err != null) {
-        ErrorNames.Info info = ErrorNames.info(err);
-        if (!(type == ServiceType.KV && info.controlFlow)) {
-          errorName = info.name;
-        }
-      }
+      String errorName = err == null ? null : errorName(type, err);
       ServiceOperationRecorder recorder = operationRecorder(type);
       recorder.record(errorName, TimeUnit.NANOSECONDS.toMicros(latencyNanos), serverMicros);
       recorder.recordPhases(request.context());
     } catch (RuntimeException e) {
       logger.debug("Failed to record operation for periodic stats", e);
     }
+  }
+
+  // A streaming response failed after the request had already succeeded at its first response (e.g. a server error
+  // in the rows, or the connection closed mid-stream).  The attempt and its latency were counted at that first
+  // response, so this records the error only.  The caller ensures at most one per request.  Event loop.
+  public void recordStreamError(Request<?> request, Throwable err) {
+    if (!enabled || request.housekeeping()) {
+      return;
+    }
+    ServiceType type = request.serviceTypeOrNull();
+    if (type == null) {
+      return;
+    }
+    try {
+      String errorName = errorName(type, err);
+      if (errorName != null) {
+        operationRecorder(type).recordError(errorName);
+      }
+    } catch (RuntimeException e) {
+      logger.debug("Failed to record stream error for periodic stats", e);
+    }
+  }
+
+  // Null if the error isn't counted.
+  private static @Nullable String errorName(ServiceType type, Throwable err) {
+    ErrorNames.Info info = ErrorNames.info(err);
+    return type == ServiceType.KV && info.controlFlow ? null : info.name;
   }
 
   // From BaseRequest, after completing its future.  Hot path.
