@@ -137,7 +137,7 @@ public class PeriodicStatsCollector {
   // Hot path: called once per completed request, from any thread.  Must be cheap, and must not throw.
   // latencyNanos: from creation to logical completion.  serverMicros: server-reported duration, or 0 if none.
   public void recordOperation(Request<?> request, @Nullable Throwable err, long latencyNanos, long serverMicros) {
-    if (!enabled) {
+    if (!enabled || request.housekeeping()) {
       return;
     }
     ServiceType type = request.serviceTypeOrNull();
@@ -162,7 +162,7 @@ public class PeriodicStatsCollector {
 
   // From BaseRequest, after completing its future.  Hot path.
   public void recordCallback(Request<?> request, long nanos) {
-    if (!enabled) {
+    if (!enabled || request.housekeeping()) {
       return;
     }
     ServiceType type = request.serviceTypeOrNull();

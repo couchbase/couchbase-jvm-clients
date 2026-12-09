@@ -70,6 +70,11 @@ public class CarrierGlobalConfigRequest
   }
 
   @Override
+  public boolean housekeeping() {
+    return true;
+  }
+
+  @Override
   public NodeIdentifier target() {
     return target;
   }
