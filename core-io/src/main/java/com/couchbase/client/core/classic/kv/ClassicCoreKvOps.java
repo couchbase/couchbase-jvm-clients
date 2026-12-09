@@ -158,6 +158,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
 
   @Override
   public CoreAsyncResponse<CoreGetResult> getAsync(CoreCommonOptions common, String key, List<String> projections, boolean withExpiry, AbsentDocumentStrategy absentDocumentStrategy) {
+    long apiStartNanos = apiStartNanos();
     validateGetParams(common, key, projections, withExpiry);
 
     Duration timeout = timeout(common);
@@ -167,6 +168,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
       RequestSpan span = span(common, absentDocumentStrategy.spanName);
       GetRequest request = new GetRequest(key, timeout, ctx, collectionIdentifier, retryStrategy, span, absentDocumentStrategy);
       setClientContext(request, common);
+      request.context().phaseBeforeCreated(apiStartNanos);
 
       return newAsyncResponse(
           request,
@@ -195,6 +197,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
     }
 
     SubdocGetRequest request = getWithProjectionsOrExpiryRequest(common, key, projections, withExpiry);
+    request.context().phaseBeforeCreated(apiStartNanos);
     return newAsyncResponse(
         request,
         (req, res) -> {
@@ -328,6 +331,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
       String key,
       Duration lockTime
   ) {
+    long apiStartNanos = apiStartNanos();
     validateGetAndLockParams(common, key, lockTime);
 
     Duration timeout = timeout(common);
@@ -336,6 +340,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
 
     GetAndLockRequest request = new GetAndLockRequest(key, timeout, ctx, collectionIdentifier, retryStrategy, lockTime, span);
     setClientContext(request, common);
+    request.context().phaseBeforeCreated(apiStartNanos);
 
     return newAsyncResponse(
         request,
@@ -358,6 +363,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
       String key,
       CoreExpiry expiry
   ) {
+    long apiStartNanos = apiStartNanos();
     validateGetAndTouchParams(common, key, expiry);
 
     Duration timeout = timeout(common);
@@ -366,6 +372,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
 
     GetAndTouchRequest request = new GetAndTouchRequest(key, timeout, ctx, collectionIdentifier, retryStrategy, encode(expiry), span);
     setClientContext(request, common);
+    request.context().phaseBeforeCreated(apiStartNanos);
 
     return newAsyncResponse(
         request,
@@ -390,6 +397,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
       CoreDurability durability,
       CoreExpiry expiry
   ) {
+    long apiStartNanos = apiStartNanos();
     validateInsertParams(common, key, content, durability, expiry);
 
     Duration timeout = timeout(common, durability);
@@ -422,7 +430,8 @@ public final class ClassicCoreKvOps implements CoreKvOps {
 
     request.context()
         .clientContext(common.clientContext())
-        .encodeLatency(encodingNanos);
+        .encodeLatency(encodingNanos)
+        .phaseBeforeCreated(apiStartNanos);
 
     CompletableFuture<CoreMutationResult> future = executeWithoutMarkingComplete(
         request,
@@ -456,6 +465,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
       CoreExpiry expiry,
       boolean preserveExpiry
   ) {
+    long apiStartNanos = apiStartNanos();
     validateUpsertParams(common, key, content, durability, expiry, preserveExpiry);
 
     Duration timeout = timeout(common, durability);
@@ -489,7 +499,8 @@ public final class ClassicCoreKvOps implements CoreKvOps {
 
     request.context()
         .clientContext(common.clientContext())
-        .encodeLatency(encodingNanos);
+        .encodeLatency(encodingNanos)
+        .phaseBeforeCreated(apiStartNanos);
 
     CompletableFuture<CoreMutationResult> future = executeWithoutMarkingComplete(
         request,
@@ -518,6 +529,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
       CoreExpiry expiry,
       boolean preserveExpiry
   ) {
+    long apiStartNanos = apiStartNanos();
     validateReplaceParams(common, key, content, cas, durability, expiry, preserveExpiry);
 
     Duration timeout = timeout(common, durability);
@@ -552,7 +564,8 @@ public final class ClassicCoreKvOps implements CoreKvOps {
 
     request.context()
         .clientContext(common.clientContext())
-        .encodeLatency(encodingNanos);
+        .encodeLatency(encodingNanos)
+        .phaseBeforeCreated(apiStartNanos);
 
     CompletableFuture<CoreMutationResult> future = executeWithoutMarkingComplete(
         request,
@@ -578,6 +591,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
       long cas,
       CoreDurability durability
   ) {
+    long apiStartNanos = apiStartNanos();
     validateRemoveParams(common, key, cas, durability);
 
     Duration timeout = timeout(common, durability);
@@ -597,7 +611,8 @@ public final class ClassicCoreKvOps implements CoreKvOps {
     );
 
     request.context()
-        .clientContext(common.clientContext());
+        .clientContext(common.clientContext())
+        .phaseBeforeCreated(apiStartNanos);
 
     CompletableFuture<CoreMutationResult> future = executeWithoutMarkingComplete(
         request,
@@ -618,6 +633,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
 
   @Override
   public CoreAsyncResponse<CoreExistsResult> existsAsync(CoreCommonOptions common, String key) {
+    long apiStartNanos = apiStartNanos();
     validateExistsParams(common, key);
 
     Duration timeout = timeout(common);
@@ -626,6 +642,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
 
     GetMetaRequest request = new GetMetaRequest(key, timeout, ctx, collectionIdentifier, retryStrategy, span);
     setClientContext(request, common);
+    request.context().phaseBeforeCreated(apiStartNanos);
 
     return newAsyncResponse(
         request,
@@ -646,6 +663,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
 
   @Override
   public CoreAsyncResponse<CoreMutationResult> touchAsync(CoreCommonOptions common, String key, CoreExpiry expiry) {
+    long apiStartNanos = apiStartNanos();
     validateTouchParams(common, key, expiry);
 
     Duration timeout = timeout(common);
@@ -654,6 +672,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
 
     TouchRequest request = new TouchRequest(timeout, ctx, collectionIdentifier, retryStrategy, key, encode(expiry), span);
     setClientContext(request, common);
+    request.context().phaseBeforeCreated(apiStartNanos);
 
     return newAsyncResponse(
         request,
@@ -669,6 +688,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
 
   @Override
   public CoreAsyncResponse<Void> unlockAsync(CoreCommonOptions common, String key, long cas) {
+    long apiStartNanos = apiStartNanos();
     validateUnlockParams(common, key, cas, collectionIdentifier);
 
     Duration timeout = timeout(common);
@@ -677,6 +697,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
 
     UnlockRequest request = new UnlockRequest(timeout, ctx, collectionIdentifier, retryStrategy, key, cas, span);
     setClientContext(request, common);
+    request.context().phaseBeforeCreated(apiStartNanos);
 
     return newAsyncResponse(
         request,
@@ -697,6 +718,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
       List<CoreSubdocGetCommand> commands,
       boolean accessDeleted
   ) {
+    long apiStartNanos = apiStartNanos();
     validateSubdocGetParams(common, key, commands);
 
     Duration timeout = timeout(common);
@@ -716,7 +738,8 @@ public final class ClassicCoreKvOps implements CoreKvOps {
         span
     );
     request.context()
-        .clientContext(common.clientContext());
+        .clientContext(common.clientContext())
+        .phaseBeforeCreated(apiStartNanos);
 
     return newAsyncResponse(
         request,
@@ -834,6 +857,7 @@ public final class ClassicCoreKvOps implements CoreKvOps {
       boolean accessDeleted,
       boolean createAsDeleted
   ) {
+    long apiStartNanos = apiStartNanos();
     validateSubdocMutateParams(common, key, storeSemantics, cas);
     Duration timeout = timeout(common, durability);
     RetryStrategy retryStrategy = retryStrategy(common);
@@ -880,7 +904,9 @@ public final class ClassicCoreKvOps implements CoreKvOps {
 
       request.context()
           .clientContext(common.clientContext())
-          .encodeLatency(encodingEndNanos - encodingStartNanos);
+          .encodeLatency(encodingEndNanos - encodingStartNanos)
+          // Not when it waited for a bucket config: that wait isn't SDK work.
+          .phaseBeforeCreated(needsBucketConfig ? 0 : apiStartNanos);
 
       requestHolder.set(request);
 
@@ -1000,6 +1026,10 @@ public final class ClassicCoreKvOps implements CoreKvOps {
     } else {
       request.context().logicallyComplete(failure);
     }
+  }
+
+  private long apiStartNanos() {
+    return core.coreResources().periodicStats().apiStartNanos();
   }
 
   private Duration timeout(CoreCommonOptions common) {

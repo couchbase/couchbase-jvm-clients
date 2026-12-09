@@ -93,6 +93,7 @@ final class ServiceOperationRecorder {
       net -= srv;
       recordMax(ReqPhase.SRV, srv);
     }
+    recordMax(ReqPhase.ENCODE, ctx.encodeLatency());
     recordMax(ReqPhase.SDK, ctx.phaseNanos(Phase.SDK));
     recordMax(ReqPhase.CONN, ctx.phaseNanos(Phase.CONN));
     recordMax(ReqPhase.IO_WAIT, ctx.phaseNanos(Phase.IO_WAIT));

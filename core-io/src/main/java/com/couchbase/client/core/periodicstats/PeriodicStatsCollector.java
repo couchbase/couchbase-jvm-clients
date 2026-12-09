@@ -134,6 +134,11 @@ public class PeriodicStatsCollector {
     return enabled;
   }
 
+  // Hot path: at the top of core-layer API methods, for RequestContext.phaseBeforeCreated.  0 if not timing.
+  public long apiStartNanos() {
+    return enabled ? System.nanoTime() : 0;
+  }
+
   // Hot path: once per attempt (one send to the server), from any thread.  Must be cheap, and must not throw.
   // From RequestContext.closeAttempt: a retry, or the request completing.
   // latencyNanos: send to response (or to the close, if no response).  serverMicros: server-reported, or 0 if none.

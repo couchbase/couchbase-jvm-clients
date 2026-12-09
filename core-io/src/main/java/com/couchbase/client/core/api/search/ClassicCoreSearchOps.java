@@ -163,6 +163,7 @@ public class ClassicCoreSearchOps implements CoreSearchOps {
   }
 
   private ServerSearchRequest searchRequest(String indexName, CoreSearchQuery query, CoreSearchOptions opts) {
+    long apiStartNanos = coreResources().periodicStats().apiStartNanos();
     notNullOrEmpty(indexName, "IndexName", () -> new ReducedSearchErrorContext(indexName, query));
     Duration timeout = opts.commonOptions().timeout().orElse(environment().timeoutConfig().searchTimeout());
 
@@ -178,7 +179,8 @@ public class ClassicCoreSearchOps implements CoreSearchOps {
             .requestTracer()
             .requestSpan(TracingIdentifiers.SPAN_REQUEST_SEARCH, opts.commonOptions().parentSpan().orElse(null));
     ServerSearchRequest request = new ServerSearchRequest(timeout, core.context(), retryStrategy, core.context().authenticator(), indexName, bytes, span, scope);
-    request.context().clientContext(opts.commonOptions().clientContext());
+    request.context().clientContext(opts.commonOptions().clientContext())
+        .phaseBeforeCreated(apiStartNanos);
     return request;
   }
 
@@ -373,6 +375,7 @@ public class ClassicCoreSearchOps implements CoreSearchOps {
   }
 
   private ServerSearchRequest searchRequestV2(String indexName, CoreSearchRequest searchRequest, CoreSearchOptions opts) {
+    long apiStartNanos = coreResources().periodicStats().apiStartNanos();
     notNull(indexName, "indexName");
     Duration timeout = opts.commonOptions().timeout().orElse(environment().timeoutConfig().searchTimeout());
 
@@ -386,7 +389,8 @@ public class ClassicCoreSearchOps implements CoreSearchOps {
             .requestTracer()
             .requestSpan(TracingIdentifiers.SPAN_REQUEST_SEARCH, opts.commonOptions().parentSpan().orElse(null));
     ServerSearchRequest request = new ServerSearchRequest(timeout, core.context(), retryStrategy, core.context().authenticator(), indexName, bytes, span, scope);
-    request.context().clientContext(opts.commonOptions().clientContext());
+    request.context().clientContext(opts.commonOptions().clientContext())
+        .phaseBeforeCreated(apiStartNanos);
     return request;
   }
 }

@@ -195,6 +195,7 @@ public class ClassicCoreQueryOps implements CoreQueryOps {
                                     CoreQueryOptions options,
                                     @Nullable CoreQueryContext queryContext,
                                     @Nullable NodeIdentifier target) {
+    long apiStartNanos = core.coreResources().periodicStats().apiStartNanos();
     notNullOrEmpty(statement, "Statement", () -> new ReducedQueryErrorContext(statement));
     notNull(options, "options");
 
@@ -220,7 +221,9 @@ public class ClassicCoreQueryOps implements CoreQueryOps {
     QueryRequest request = new QueryRequest(timeout, core.context(), retryStrategy, core.context().authenticator(), statement,
         queryBytes, options.readonly(), options.clientContextId(), span,
         queryContext == null ? null : queryContext.bucket(), queryContext == null ? null : queryContext.scope(), target, parametersUsed);
-    request.context().clientContext(options.commonOptions().clientContext());
+    // Only counted for adhoc queries: prepared ones send copies of this request.
+    request.context().clientContext(options.commonOptions().clientContext())
+        .phaseBeforeCreated(apiStartNanos);
     return request;
   }
 
