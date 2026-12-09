@@ -24,6 +24,8 @@ import com.couchbase.client.core.deps.io.netty.buffer.Unpooled;
 import com.couchbase.client.core.env.CoreEnvironment;
 import com.couchbase.client.core.io.CollectionIdentifier;
 import com.couchbase.client.core.msg.ResponseStatus;
+import com.couchbase.client.core.msg.kv.RangeScanCancelRequest;
+import com.couchbase.client.core.msg.kv.RangeScanCancelResponse;
 import com.couchbase.client.core.msg.kv.RangeScanContinueRequest;
 import com.couchbase.client.core.msg.kv.RangeScanContinueResponse;
 import com.couchbase.client.core.msg.kv.RangeScanCreateRequest;
@@ -32,6 +34,8 @@ import com.couchbase.client.core.service.ServiceType;
 import com.couchbase.client.core.topology.BucketCapability;
 import com.couchbase.client.core.topology.ClusterTopologyBuilder;
 import com.couchbase.client.core.topology.ClusterTopologyWithBucket;
+import org.jspecify.annotations.Nullable;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
 import reactor.core.scheduler.Schedulers;
 
@@ -40,10 +44,12 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static com.couchbase.client.core.util.CbCollections.mapOf;
 import static com.couchbase.client.core.util.CbCollections.setOf;
@@ -64,6 +70,11 @@ class OrchestratorProxy {
   private final AtomicInteger openScans = new AtomicInteger();
 
   private final AtomicInteger maxOpenScans = new AtomicInteger();
+
+  private volatile @Nullable Short failingPartition;
+
+  private volatile Consumer<RangeScanCreateRequest> onCreateRequest = request -> {
+  };
 
   private ClusterTopologyWithBucket newTopologyWithPartitionCount(int partitions, Set<BucketCapability> bucketCapabilities) {
     return new ClusterTopologyBuilder()
@@ -129,6 +140,11 @@ class OrchestratorProxy {
 
     doAnswer(invocation -> {
       RangeScanCreateRequest req = invocation.getArgument(0);
+      onCreateRequest.accept(req);
+      if (Objects.equals(failingPartition, req.partition())) {
+        req.succeed(new RangeScanCreateResponse(ResponseStatus.INTERNAL_SERVER_ERROR, null));
+        return null;
+      }
       maxOpenScans.accumulateAndGet(openScans.incrementAndGet(), Math::max);
       Runnable respond = () -> req.succeed(new RangeScanCreateResponse(
         ResponseStatus.SUCCESS,
@@ -161,6 +177,33 @@ class OrchestratorProxy {
       }
       return null;
     }).when(core).send(isA(RangeScanContinueRequest.class));
+
+    doAnswer(invocation -> {
+      RangeScanCancelRequest req = invocation.getArgument(0);
+      req.succeed(new RangeScanCancelResponse(ResponseStatus.SUCCESS));
+      return null;
+    }).when(core).send(isA(RangeScanCancelRequest.class));
+  }
+
+  /**
+   * Makes the server reject every range scan create request for the given partition.
+   */
+  void failCreate(short partition) {
+    failingPartition = partition;
+  }
+
+  /**
+   * Calls the given callback when a range scan create request is sent, before it gets a response.
+   */
+  void onCreateRequest(Consumer<RangeScanCreateRequest> callback) {
+    onCreateRequest = callback;
+  }
+
+  Flux<CoreRangeScanItem> rangeScan(
+    CoreRangeScan rangeScan,
+    CoreScanOptions scanOptions
+  ) {
+    return rangeScanOrchestrator.rangeScan(rangeScan, scanOptions);
   }
 
   List<CoreRangeScanItem> runRangeScan(final CoreRangeScan rangeScan, final CoreScanOptions scanOptions) {
