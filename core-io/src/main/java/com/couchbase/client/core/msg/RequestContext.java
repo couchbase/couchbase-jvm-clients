@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongFieldUpdater;
 import java.util.concurrent.atomic.AtomicReference;
@@ -210,6 +211,16 @@ public class RequestContext extends CoreContext {
   private volatile long phaseNetworkNanos;
   private volatile long phaseRetryWaitNanos;
 
+  // Periodic stats: the attempt (one send to the server) in flight, if any.  Opened when the handler writes the
+  // request, stamped with its latency when the response arrives, and closed (counted) by a retry or by the request
+  // completing.  The CAS on `attemptOpen` makes sure each attempt is counted once.
+  private static final AtomicIntegerFieldUpdater<RequestContext> ATTEMPT_OPEN_UPDATER =
+    AtomicIntegerFieldUpdater.newUpdater(RequestContext.class, "attemptOpen");
+  private volatile int attemptOpen;
+  private volatile long attemptStartNanos;
+  // 0 until the response arrives.
+  private volatile long attemptLatencyNanos;
+
   @Stability.Internal
   public RequestContext(CoreContext ctx, final Request<? extends Response> request) {
     this(ctx.core(), ctx.id(), ctx.environment(), ctx.authenticator(), request);
@@ -249,6 +260,9 @@ public class RequestContext extends CoreContext {
     this.totalDispatchLatency.addAndGet(dispatchLatency);
     // Not from RETRY_WAIT: a late response must not end a retry wait.
     enterPhase(Phase.SDK, Phase.OUTBOUND.bit() | Phase.NETWORK.bit());
+    if (attemptOpen != 0) {
+      attemptLatencyNanos = dispatchLatency;
+    }
 
     requireNonNull(
       core(),
@@ -312,9 +326,11 @@ public class RequestContext extends CoreContext {
 
     endSpan(err);
 
-    PeriodicStatsCollector periodicStats = core().coreResources().periodicStats();
-    if (periodicStats.enabled()) {
-      periodicStats.recordOperation(request, err, logicalRequestLatency(), serverLatency);
+    if (err != null) {
+      PeriodicStatsCollector periodicStats = core().coreResources().periodicStats();
+      if (periodicStats.enabled()) {
+        periodicStats.recordError(request, err);
+      }
     }
 
     if (!(core().coreResources().meter().isNoopMeter())) {
@@ -449,6 +465,54 @@ public class RequestContext extends CoreContext {
     return phaseNanosUpdater(phase).get(this);
   }
 
+  // The handler is about to write the request (after encoding).  startNanos: System.nanoTime().
+  @Stability.Internal
+  public void writeStarted(long startNanos) {
+    enterPhase(Phase.OUTBOUND);
+    attemptStarted(startNanos);
+  }
+
+  // As writeStarted, for handlers that don't track phases.
+  @Stability.Internal
+  public void attemptStarted(long startNanos) {
+    Core core = core();
+    if (core == null || !core.coreResources().periodicStats().enabled()) {
+      return;
+    }
+    // Normally closed already, by a retry.  Count it if not.
+    closeAttempt();
+    attemptStartNanos = startNanos;
+    attemptLatencyNanos = 0;
+    attemptOpen = 1;
+  }
+
+  // The request has completed (BaseRequest succeed/fail/cancel): count the final attempt, and the phases (now final).
+  @Stability.Internal
+  public void requestCompleted() {
+    closeAttempt();
+    enterPhase(Phase.DONE);
+    Core core = core();
+    if (core != null) {
+      core.coreResources().periodicStats().recordRequestPhases(request);
+    }
+  }
+
+  // A retry, or the request completing.  No-op if no attempt is in flight (e.g. it failed before being sent).
+  private void closeAttempt() {
+    if (attemptOpen == 0 || !ATTEMPT_OPEN_UPDATER.compareAndSet(this, 1, 0)) {
+      return;
+    }
+    long latency = attemptLatencyNanos;
+    long serverMicros = 0;
+    if (latency == 0) {
+      // No response: e.g. it timed out, or the write failed.
+      latency = System.nanoTime() - attemptStartNanos;
+    } else {
+      serverMicros = serverLatency;
+    }
+    core().coreResources().periodicStats().recordAttempt(request, latency, serverMicros);
+  }
+
   @Stability.Internal
   public RequestContext incrementRetryAttempts(final Duration lastRetryDuration, final RetryReason reason) {
     notNull(lastRetryDuration, "Retry Duration");
@@ -464,6 +528,7 @@ public class RequestContext extends CoreContext {
     });
     retryAttempts.incrementAndGet();
     this.lastRetryDuration = lastRetryDuration;
+    closeAttempt();
     enterPhase(Phase.RETRY_WAIT);
     core().coreResources().periodicStats().recordRetry(reason);
     return this;

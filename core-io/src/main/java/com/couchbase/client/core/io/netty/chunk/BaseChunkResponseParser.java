@@ -308,7 +308,7 @@ public abstract class BaseChunkResponseParser<H extends ChunkHeader, ROW extends
       return;
     }
     streamErrorRecorded = true;
-    ctx.core().coreResources().periodicStats().recordStreamError(ctx.request(), t);
+    ctx.core().coreResources().periodicStats().recordError(ctx.request(), t);
   }
 
   @Override
