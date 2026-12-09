@@ -23,6 +23,8 @@ import com.couchbase.client.core.api.kv.CoreKvParamValidators;
 import com.couchbase.client.core.cnc.CbTracing;
 import com.couchbase.client.core.cnc.RequestSpan;
 import com.couchbase.client.core.cnc.TracingIdentifiers;
+import com.couchbase.client.core.cnc.tracing.TracingAttribute;
+import com.couchbase.client.core.cnc.tracing.TracingDecorator;
 import com.couchbase.client.core.error.AuthenticationFailureException;
 import com.couchbase.client.core.error.CollectionNotFoundException;
 import com.couchbase.client.core.error.CouchbaseException;
@@ -55,6 +57,7 @@ import reactor.util.retry.Retry;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
@@ -123,6 +126,12 @@ public class RangeScanOrchestrator {
       CoreKvParamValidators.validateScanParams(rangeScan, options);
 
       RequestSpan scanSpan = newScanSpan(options);
+      if (!CbTracing.isInternalSpan(scanSpan)) {
+        TracingDecorator tip = tracingDecorator();
+        tip.provideLowCardinalityAttr(TracingAttribute.RANGE_SCAN_TYPE, scanSpan, "range");
+        tip.provideAttr(TracingAttribute.RANGE_SCAN_FROM_TERM, scanSpan, base64Utf8(rangeScan.from().id()));
+        tip.provideAttr(TracingAttribute.RANGE_SCAN_TO_TERM, scanSpan, base64Utf8(rangeScan.to().id()));
+      }
       SharedSpan scan = new SharedSpan(scanSpan, null);
       return currentBucketTopology(options)
         .flatMapMany(topology -> streamForPartitions(
@@ -152,6 +161,13 @@ public class RangeScanOrchestrator {
       CoreKvParamValidators.validateScanParams(samplingScan, options);
 
       RequestSpan scanSpan = newScanSpan(options);
+      if (!CbTracing.isInternalSpan(scanSpan)) {
+        TracingDecorator tip = tracingDecorator();
+        tip.provideLowCardinalityAttr(TracingAttribute.RANGE_SCAN_TYPE, scanSpan, "sampling");
+        tip.provideAttr(TracingAttribute.RANGE_SCAN_LIMIT, scanSpan, samplingScan.limit());
+        // Record the seed as sent to the server, with the sign bit cleared like the create requests do.
+        samplingScan.seed().ifPresent(seed -> tip.provideAttr(TracingAttribute.RANGE_SCAN_SEED, scanSpan, seed & Long.MAX_VALUE));
+      }
       SharedSpan scan = new SharedSpan(scanSpan, null);
       return currentBucketTopology(options)
         .flatMapMany(topology -> streamForPartitions(
@@ -175,14 +191,36 @@ public class RangeScanOrchestrator {
   }
 
   /**
-   * Creates the span for the whole scan.
+   * Creates the span for the whole scan, with the attributes common to range and sampling scans,
+   * including the service, operation, and keyspace attributes that KV request spans have.
    * The caller must end it when the scan stream terminates.
    */
   private RequestSpan newScanSpan(CoreScanOptions options) {
-    return core.context().coreResources().requestTracer().requestSpan(
+    RequestSpan span = core.context().coreResources().requestTracer().requestSpan(
       TracingIdentifiers.SPAN_RANGE_SCAN,
       options.commonOptions().parentSpan().orElse(null)
     );
+    if (!CbTracing.isInternalSpan(span)) {
+      TracingDecorator tip = tracingDecorator();
+      tip.provideLowCardinalityAttr(TracingAttribute.SERVICE, span, TracingIdentifiers.SERVICE_KV);
+      tip.provideLowCardinalityAttr(TracingAttribute.OPERATION, span, TracingIdentifiers.SPAN_RANGE_SCAN);
+      tip.provideLowCardinalityAttr(TracingAttribute.BUCKET_NAME, span, collectionIdentifier.bucket());
+      tip.provideAttr(TracingAttribute.SCOPE_NAME, span, collectionIdentifier.scope().orElse(CollectionIdentifier.DEFAULT_SCOPE));
+      tip.provideAttr(TracingAttribute.COLLECTION_NAME, span, collectionIdentifier.collection().orElse(CollectionIdentifier.DEFAULT_COLLECTION));
+      tip.provideAttr(TracingAttribute.RANGE_SCAN_WITHOUT_CONTENT, span, options.idsOnly());
+    }
+    return span;
+  }
+
+  private TracingDecorator tracingDecorator() {
+    return core.context().coreResources().tracingDecorator();
+  }
+
+  /**
+   * RFC 73 specifies that the range_scan span's terms are Base64-encoded UTF-8 bytes.
+   */
+  private static String base64Utf8(String term) {
+    return Base64.getEncoder().encodeToString(term.getBytes(UTF_8));
   }
 
   @FunctionalInterface
@@ -208,6 +246,10 @@ public class RangeScanOrchestrator {
 
     int numPartitions = topology.numberOfPartitions();
     int concurrency = options.concurrency();
+
+    if (!CbTracing.isInternalSpan(scan.span())) {
+      tracingDecorator().provideAttr(TracingAttribute.RANGE_SCAN_NUM_PARTITIONS, scan.span(), numPartitions);
+    }
 
     // When scanning partitions concurrently, interleave them by node.
     // Otherwise, since a node's partitions are often numbered consecutively,
@@ -288,6 +330,9 @@ public class RangeScanOrchestrator {
       }
       RequestSpan partitionSpan = core.context().coreResources().requestTracer()
         .requestSpan(TracingIdentifiers.SPAN_RANGE_SCAN_PARTITION, scan.span());
+      if (!CbTracing.isInternalSpan(partitionSpan)) {
+        tracingDecorator().provideAttr(TracingAttribute.RANGE_SCAN_PARTITION_ID, partitionSpan, partition);
+      }
       SharedSpan partitionShared = new SharedSpan(partitionSpan, scan);
       // After the retries, so a partition that restarts and then succeeds is not marked failed.
       return streamForPartition(partition, createSupplier, options, partitionShared)

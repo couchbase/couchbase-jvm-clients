@@ -109,6 +109,35 @@ public class TracingDecoratorImplV0 implements TracingDecoratorImpl {
         return "db.couchbase.cluster_uuid";
       case NET_TRANSPORT:
         return "net.transport";
+      // KV range scan attributes use the names from RFC 73 in every convention.
+      case RANGE_SCAN_NUM_PARTITIONS:
+        return "num_partitions";
+      case RANGE_SCAN_TYPE:
+        return "scan_type";
+      case RANGE_SCAN_LIMIT:
+        return "limit";
+      case RANGE_SCAN_SEED:
+        return "seed";
+      case RANGE_SCAN_FROM_TERM:
+        return "from_term";
+      case RANGE_SCAN_TO_TERM:
+        return "to_term";
+      case RANGE_SCAN_FROM_EXCLUSIVE:
+        return "from_exclusive";
+      case RANGE_SCAN_TO_EXCLUSIVE:
+        return "to_exclusive";
+      case RANGE_SCAN_WITHOUT_CONTENT:
+        return "without_content";
+      case RANGE_SCAN_PARTITION_ID:
+        return "partition_id";
+      case RANGE_SCAN_ID:
+        return "range_scan_id";
+      case RANGE_SCAN_ITEM_LIMIT:
+        return "item_limit";
+      case RANGE_SCAN_BYTE_LIMIT:
+        return "byte_limit";
+      case RANGE_SCAN_TIME_LIMIT:
+        return "time_limit";
       default:
         return null;
     }

@@ -34,12 +34,15 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.couchbase.client.core.util.CbCollections.listOf;
@@ -67,6 +70,17 @@ class RangeScanOrchestratorTest {
   static void afterAll() {
     ENVIRONMENT.shutdown();
   }
+
+  /**
+   * Service, operation, and keyspace attributes of the range_scan span, named as in the default semantic convention.
+   */
+  private static final Map<String, Object> EXPECTED_SCAN_SPAN_KEYSPACE_ATTRIBUTES = mapOf(
+    "db.couchbase.service", "kv",
+    "db.operation", "range_scan",
+    "db.name", "test-bucket",
+    "db.couchbase.scope", "_default",
+    "db.couchbase.collection", "_default"
+  );
 
   private static OrchestratorProxy newProxy(Map<Short, List<CoreRangeScanItem>> data) {
     return new OrchestratorProxy(ENVIRONMENT, true, data);
@@ -168,6 +182,27 @@ class RangeScanOrchestratorTest {
     orchestrator.runRangeScan(new TestRangeScan(), options);
 
     assertScanSpanTree(tracer, userSpan, 4);
+
+    Base64.Encoder base64 = Base64.getEncoder();
+    Map<String, Object> expected = new HashMap<>(EXPECTED_SCAN_SPAN_KEYSPACE_ATTRIBUTES);
+    expected.putAll(mapOf(
+      "scan_type", "range",
+      "from_term", base64.encodeToString(MIN_CODE_POINT_AS_STRING.getBytes(StandardCharsets.UTF_8)),
+      "to_term", base64.encodeToString(MAX_CODE_POINT_AS_STRING.getBytes(StandardCharsets.UTF_8)),
+      "without_content", false,
+      "num_partitions", 4L
+    ));
+    assertEquals(expected, onlySpanNamed(tracer, TracingIdentifiers.SPAN_RANGE_SCAN).attributes);
+
+    for (RecordingRequestTracer.RecordedSpan createSpan : tracer.spansNamed(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CREATE)) {
+      Map<String, Object> attributes = createSpan.attributes;
+      assertEquals("range", attributes.get("scan_type"));
+      assertEquals(base64.encodeToString(MIN_CODE_POINT_AS_STRING.getBytes(StandardCharsets.UTF_8)), attributes.get("from_term"));
+      assertEquals(base64.encodeToString(MAX_CODE_POINT_AS_STRING.getBytes(StandardCharsets.UTF_8)), attributes.get("to_term"));
+      assertEquals(false, attributes.get("from_exclusive"));
+      assertEquals(false, attributes.get("to_exclusive"));
+      assertEquals(false, attributes.get("without_content"));
+    }
   }
 
   @Test
@@ -179,9 +214,32 @@ class RangeScanOrchestratorTest {
     TestScanOptions options = new TestScanOptions();
     options.commons = CoreCommonOptions.of(null, null, userSpan);
     TestSamplingScan samplingScan = new TestSamplingScan(100);
+    samplingScan.seed = Optional.of(42L);
     orchestrator.runSamplingScan(samplingScan, options);
 
     assertScanSpanTree(tracer, userSpan, 4);
+
+    Map<String, Object> expected = new HashMap<>(EXPECTED_SCAN_SPAN_KEYSPACE_ATTRIBUTES);
+    expected.putAll(mapOf(
+      "scan_type", "sampling",
+      "limit", 100L,
+      "seed", 42L,
+      "without_content", false,
+      "num_partitions", 4L
+    ));
+    assertEquals(expected, onlySpanNamed(tracer, TracingIdentifiers.SPAN_RANGE_SCAN).attributes);
+
+    for (RecordingRequestTracer.RecordedSpan createSpan : tracer.spansNamed(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CREATE)) {
+      assertEquals(
+        mapOf(
+          "scan_type", "sampling",
+          "limit", 100L,
+          "seed", 42L,
+          "without_content", false
+        ),
+        withoutCommonKvAttributes(createSpan.attributes)
+      );
+    }
   }
 
   @Test
@@ -331,11 +389,53 @@ class RangeScanOrchestratorTest {
       assertTrue(partitionSpans.contains(requestSpan.parent), requestSpan + " span should be a child of a partition span");
     }
 
+    assertEquals(
+      partitionIds(expectedPartitionSpans),
+      partitionSpans.stream().map(it -> it.attributes.get("partition_id")).collect(toSet())
+    );
+
+    for (RecordingRequestTracer.RecordedSpan continueSpan : continueSpans) {
+      Map<String, Object> attributes = continueSpan.attributes;
+      assertTrue(((String) attributes.get("range_scan_id")).startsWith("0x"));
+      assertEquals(0L, attributes.get("item_limit"));
+      assertEquals(0L, attributes.get("byte_limit"));
+      assertEquals(ENVIRONMENT.timeoutConfig().kvScanTimeout().toMillis(), attributes.get("time_limit"));
+    }
+
     // Each partition's create span is under that partition's own span.
     assertEquals(
       partitionSpans.stream().map(it -> (RequestSpan) it).collect(toSet()),
       createSpans.stream().map(it -> it.parent).collect(toSet())
     );
+  }
+
+  private static RecordingRequestTracer.RecordedSpan onlySpanNamed(
+    RecordingRequestTracer tracer,
+    String name
+  ) {
+    List<RecordingRequestTracer.RecordedSpan> spans = tracer.spansNamed(name);
+    assertEquals(1, spans.size());
+    return spans.get(0);
+  }
+
+  /**
+   * Returns the given span attributes, minus the ones every KV request span has.
+   */
+  private static Map<String, Object> withoutCommonKvAttributes(Map<String, Object> attributes) {
+    Map<String, Object> result = new HashMap<>(attributes);
+    result.keySet().removeIf(key -> key.startsWith("db."));
+    return result;
+  }
+
+  /**
+   * Returns the IDs of the first {@code count} partitions, as recorded in span attributes.
+   */
+  private static Set<Object> partitionIds(int count) {
+    Set<Object> result = new HashSet<>();
+    for (long i = 0; i < count; i++) {
+      result.add(i);
+    }
+    return result;
   }
 
   @Test

@@ -17,8 +17,11 @@
 package com.couchbase.client.core.msg.kv;
 
 import com.couchbase.client.core.CoreContext;
+import com.couchbase.client.core.cnc.CbTracing;
 import com.couchbase.client.core.cnc.RequestSpan;
 import com.couchbase.client.core.cnc.TracingIdentifiers;
+import com.couchbase.client.core.cnc.tracing.TracingAttribute;
+import com.couchbase.client.core.cnc.tracing.TracingDecorator;
 import com.couchbase.client.core.deps.io.netty.buffer.ByteBuf;
 import com.couchbase.client.core.deps.io.netty.buffer.ByteBufAllocator;
 import com.couchbase.client.core.io.CollectionIdentifier;
@@ -73,6 +76,15 @@ public class RangeScanContinueRequest extends PredeterminedPartitionRequest<Rang
     this.byteLimit = options.batchByteLimit();
     this.timeLimit = Math.toIntExact(timeout().toMillis());
     this.sink = sink;
+
+    RequestSpan span = requestSpan();
+    if (span != null && !CbTracing.isInternalSpan(span)) {
+      TracingDecorator tip = ctx.coreResources().tracingDecorator();
+      tip.provideAttr(TracingAttribute.RANGE_SCAN_ID, span, id.toHexString());
+      tip.provideAttr(TracingAttribute.RANGE_SCAN_ITEM_LIMIT, span, itemLimit);
+      tip.provideAttr(TracingAttribute.RANGE_SCAN_BYTE_LIMIT, span, byteLimit);
+      tip.provideAttr(TracingAttribute.RANGE_SCAN_TIME_LIMIT, span, timeLimit);
+    }
     this.keysOnly = options.idsOnly();
   }
 

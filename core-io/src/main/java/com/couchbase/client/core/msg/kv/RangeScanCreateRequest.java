@@ -17,8 +17,11 @@
 package com.couchbase.client.core.msg.kv;
 
 import com.couchbase.client.core.CoreContext;
+import com.couchbase.client.core.cnc.CbTracing;
 import com.couchbase.client.core.cnc.RequestSpan;
 import com.couchbase.client.core.cnc.TracingIdentifiers;
+import com.couchbase.client.core.cnc.tracing.TracingAttribute;
+import com.couchbase.client.core.cnc.tracing.TracingDecorator;
 import com.couchbase.client.core.deps.io.netty.buffer.ByteBuf;
 import com.couchbase.client.core.deps.io.netty.buffer.ByteBufAllocator;
 import com.couchbase.client.core.deps.io.netty.buffer.Unpooled;
@@ -137,6 +140,25 @@ public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeS
 
     // Server drops connection if seed is negative. Force positive by clearing sign bit.
     this.seed = seed.orElse(random.nextLong()) & 0x7fffffffffffffffL;
+
+    if (span != null && !CbTracing.isInternalSpan(span)) {
+      TracingDecorator tip = ctx.coreResources().tracingDecorator();
+      tip.provideAttr(TracingAttribute.RANGE_SCAN_WITHOUT_CONTENT, span, keyOnly);
+      if (isRangeScanFlavour()) {
+        tip.provideLowCardinalityAttr(TracingAttribute.RANGE_SCAN_TYPE, span, "range");
+        // RFC 73 lists this span's terms as plain strings, but the range_scan span's as Base64.
+        // Base64 here too, for consistency (as the C++ SDK does), and because the default terms
+        // are U+0000 and U+10FFFF, which don't belong in an attribute value.
+        tip.provideAttr(TracingAttribute.RANGE_SCAN_FROM_TERM, span, Base64.getEncoder().encodeToString(startTerm));
+        tip.provideAttr(TracingAttribute.RANGE_SCAN_TO_TERM, span, Base64.getEncoder().encodeToString(endTerm));
+        tip.provideAttr(TracingAttribute.RANGE_SCAN_FROM_EXCLUSIVE, span, startExclusive);
+        tip.provideAttr(TracingAttribute.RANGE_SCAN_TO_EXCLUSIVE, span, endExclusive);
+      } else {
+        tip.provideLowCardinalityAttr(TracingAttribute.RANGE_SCAN_TYPE, span, "sampling");
+        tip.provideAttr(TracingAttribute.RANGE_SCAN_LIMIT, span, limit);
+        tip.provideAttr(TracingAttribute.RANGE_SCAN_SEED, span, this.seed);
+      }
+    }
   }
 
   private boolean isRangeScanFlavour() {
