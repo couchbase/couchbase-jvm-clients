@@ -152,7 +152,7 @@ public class RangeScanOrchestrator {
             );
           }))
         .doOnError(scan::recordError)
-        .doFinally(signal -> scan.release());
+        .transform(scan::releaseWhenDone);
     });
   }
 
@@ -186,7 +186,7 @@ public class RangeScanOrchestrator {
         ))
         .take(samplingScan.limit())
         .doOnError(scan::recordError)
-        .doFinally(signal -> scan.release());
+        .transform(scan::releaseWhenDone);
     });
   }
 
@@ -337,7 +337,7 @@ public class RangeScanOrchestrator {
       // After the retries, so a partition that restarts and then succeeds is not marked failed.
       return streamForPartition(partition, createSupplier, options, partitionShared)
         .doOnError(partitionShared::recordError)
-        .doFinally(signal -> partitionShared.release());
+        .transform(partitionShared::releaseWhenDone);
     });
   }
 
@@ -393,7 +393,7 @@ public class RangeScanOrchestrator {
           });
         // The shield keeps the partition's requests running after the caller cancels,
         // so the partition span must outlive them too.
-        return Reactor.shieldFromCancellation(inner.doFinally(signal -> partitionShared.release()));
+        return Reactor.shieldFromCancellation(partitionShared.releaseWhenDone(inner));
       })
       .doOnNext(item -> lastStreamed.set(item.keyBytes()))
       .retryWhen(Retry.from(companion -> companion.map(rs -> {
@@ -569,6 +569,26 @@ public class RangeScanOrchestrator {
           return;
         }
       }
+    }
+
+    /**
+     * Returns a flux that releases one of the caller's holds on this span when the given flux
+     * completes, fails, or is cancelled. Releases at most once.
+     * <p>
+     * On completion or failure, the hold is released before the signal goes downstream
+     * (unlike {@code doFinally}, which runs after). So when the scan's stream completes,
+     * its spans have already ended, and they end before a caller's span that ends as soon as the scan does.
+     */
+    <T> Flux<T> releaseWhenDone(Flux<T> flux) {
+      AtomicBoolean released = new AtomicBoolean();
+      Runnable releaseOnce = () -> {
+        if (released.compareAndSet(false, true)) {
+          release();
+        }
+      };
+      return flux
+        .doOnTerminate(releaseOnce)
+        .doOnCancel(releaseOnce);
     }
 
     /**

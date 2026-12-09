@@ -308,6 +308,30 @@ class RangeScanOrchestratorTest {
   }
 
   /**
+   * A caller that ends its own span as soon as the scan's stream completes
+   * must still see the scan's spans end first. Repeated, since the spans used to end
+   * on another thread just after the stream completed, and usually won the race.
+   */
+  @Test
+  void scanSpansEndBeforeStreamCompletes() {
+    for (int i = 0; i < 50; i++) {
+      for (int concurrency : new int[]{1, 4}) {
+        RecordingRequestTracer tracer = new RecordingRequestTracer();
+        OrchestratorProxy orchestrator = new OrchestratorProxy(ENVIRONMENT, true, partitionsWithItems(4, 3), Duration.ZERO, tracer);
+        RequestSpan userSpan = tracer.requestSpan("user", null);
+
+        TestScanOptions options = new TestScanOptions();
+        options.commons = CoreCommonOptions.of(null, null, userSpan);
+        options.concurrency = concurrency;
+        orchestrator.runRangeScan(new TestRangeScan(), options);
+        userSpan.end();
+
+        assertSpansEndOnceAfterTheirDescendants(tracer);
+      }
+    }
+  }
+
+  /**
    * Waits for every span to end, then verifies each ended once, after all its descendants.
    */
   private static void assertSpansEndOnceAfterTheirDescendants(RecordingRequestTracer tracer) {
