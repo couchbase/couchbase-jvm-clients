@@ -22,10 +22,12 @@ import com.couchbase.client.core.cnc.TracingIdentifiers;
 import com.couchbase.client.core.endpoint.http.CoreCommonOptions;
 import com.couchbase.client.core.env.CoreEnvironment;
 import com.couchbase.client.core.error.FeatureNotAvailableException;
+import com.couchbase.client.core.error.InternalServerFailureException;
 import com.couchbase.client.core.error.InvalidArgumentException;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import org.reactivestreams.Subscription;
 import reactor.core.publisher.Flux;
 
 import java.nio.charset.StandardCharsets;
@@ -38,11 +40,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static com.couchbase.client.core.util.CbCollections.listOf;
 import static com.couchbase.client.core.util.CbCollections.mapOf;
 import static com.couchbase.client.core.util.CbStrings.MAX_CODE_POINT_AS_STRING;
 import static com.couchbase.client.core.util.CbStrings.MIN_CODE_POINT_AS_STRING;
+import static com.couchbase.client.test.Util.waitUntilCondition;
 import static java.util.Collections.emptyMap;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -192,6 +196,106 @@ class RangeScanOrchestratorTest {
   }
 
   /**
+   * When a sampling scan reaches its limit, the partition's requests keep running
+   * (they're shielded from cancellation). Their spans must still end before their ancestors.
+   */
+  @Test
+  void samplingScanSpansEndAfterTheirDescendantsWhenLimitIsReached() {
+    RecordingRequestTracer tracer = new RecordingRequestTracer();
+    OrchestratorProxy orchestrator = new OrchestratorProxy(ENVIRONMENT, true, partitionsWithItems(4, 50), Duration.ZERO, tracer);
+
+    // Limit is reached while the first partition's continue request is still streaming.
+    orchestrator.runSamplingScan(new TestSamplingScan(2), new TestScanOptions());
+
+    assertSpansEndOnceAfterTheirDescendants(tracer);
+  }
+
+  @Test
+  void concurrentSamplingScanSpansEndOnceAfterTheirDescendantsWhenLimitIsReached() {
+    RecordingRequestTracer tracer = new RecordingRequestTracer();
+    // The delay keeps other partitions' create requests in flight when the limit is reached.
+    OrchestratorProxy orchestrator = new OrchestratorProxy(ENVIRONMENT, true, partitionsWithItems(8, 50), Duration.ofMillis(10), tracer);
+
+    TestScanOptions options = new TestScanOptions();
+    options.concurrency = 4;
+    orchestrator.runSamplingScan(new TestSamplingScan(2), options);
+
+    assertSpansEndOnceAfterTheirDescendants(tracer);
+  }
+
+  /**
+   * The shielded attempt that sends a partition's later requests is subscribed on another thread,
+   * after the create request is sent. A cancellation in between must not end the partition span
+   * while the create request is in flight.
+   */
+  @Test
+  void spansEndOnceAfterTheirDescendantsWhenCancelledWhileCreating() {
+    RecordingRequestTracer tracer = new RecordingRequestTracer();
+    OrchestratorProxy orchestrator = new OrchestratorProxy(ENVIRONMENT, true, partitionsWithItems(4, 3), Duration.ZERO, tracer);
+
+    AtomicReference<Subscription> subscription = new AtomicReference<>();
+    orchestrator.onCreateRequest(request -> {
+      if (request.partition() == 1) {
+        subscription.get().cancel();
+      }
+    });
+    orchestrator.rangeScan(new TestRangeScan(), new TestScanOptions())
+      .doOnSubscribe(subscription::set)
+      .subscribe();
+
+    // Partition 1 was cancelled while creating, so the scan got that far and no further.
+    waitUntilCondition(() -> tracer.spansNamed(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CANCEL).size() == 1);
+    assertEquals(2, tracer.spansNamed(TracingIdentifiers.SPAN_RANGE_SCAN_PARTITION).size());
+    assertSpansEndOnceAfterTheirDescendants(tracer);
+  }
+
+  /**
+   * Waits for every span to end, then verifies each ended once, after all its descendants.
+   */
+  private static void assertSpansEndOnceAfterTheirDescendants(RecordingRequestTracer tracer) {
+    waitUntilCondition(() -> tracer.spans().stream().allMatch(span -> span.ended));
+    for (RecordingRequestTracer.RecordedSpan span : tracer.spans()) {
+      assertEquals(1, span.endCount.get(), span + " should end exactly once");
+      if (span.parent instanceof RecordingRequestTracer.RecordedSpan) {
+        RecordingRequestTracer.RecordedSpan parent = (RecordingRequestTracer.RecordedSpan) span.parent;
+        assertTrue(
+          span.endOrder < parent.endOrder,
+          span + " ended after its parent " + parent
+        );
+      }
+    }
+  }
+
+  @Test
+  void failedScanMarksScanAndFailedPartitionSpansAsFailed() {
+    RecordingRequestTracer tracer = new RecordingRequestTracer();
+    OrchestratorProxy orchestrator = new OrchestratorProxy(ENVIRONMENT, true, partitionsWithItems(4, 3), Duration.ZERO, tracer);
+    orchestrator.failCreate((short) 2);
+
+    InternalServerFailureException thrown = assertThrows(
+      InternalServerFailureException.class,
+      () -> orchestrator.runRangeScan(new TestRangeScan(), new TestScanOptions())
+    );
+
+    RecordingRequestTracer.RecordedSpan scanSpan = tracer.spansNamed(TracingIdentifiers.SPAN_RANGE_SCAN).get(0);
+    assertTrue(scanSpan.ended);
+    assertEquals(RequestSpan.StatusCode.ERROR, scanSpan.status);
+    assertEquals(listOf(thrown), scanSpan.exceptions);
+
+    // Partitions are scanned one at a time in numeric order, so partition 3 is never scanned.
+    List<RecordingRequestTracer.RecordedSpan> partitionSpans = tracer.spansNamed(TracingIdentifiers.SPAN_RANGE_SCAN_PARTITION);
+    assertEquals(3, partitionSpans.size());
+    for (int i = 0; i < 2; i++) {
+      assertEquals(RequestSpan.StatusCode.UNSET, partitionSpans.get(i).status);
+      assertTrue(partitionSpans.get(i).exceptions.isEmpty());
+    }
+    RecordingRequestTracer.RecordedSpan failedPartitionSpan = partitionSpans.get(2);
+    assertTrue(failedPartitionSpan.ended);
+    assertEquals(RequestSpan.StatusCode.ERROR, failedPartitionSpan.status);
+    assertEquals(listOf(thrown), failedPartitionSpan.exceptions);
+  }
+
+  /**
    * Verifies the span tree that RFC 73 specifies: the caller's span, then one range_scan span,
    * then one range_scan_partition span per scanned partition, with each partition's request spans under it.
    */
@@ -205,12 +309,14 @@ class RangeScanOrchestratorTest {
     RecordingRequestTracer.RecordedSpan scanSpan = scanSpans.get(0);
     assertSame(userSpan, scanSpan.parent);
     assertTrue(scanSpan.ended, "range_scan span should be ended");
+    assertEquals(RequestSpan.StatusCode.UNSET, scanSpan.status);
 
     List<RecordingRequestTracer.RecordedSpan> partitionSpans = tracer.spansNamed(TracingIdentifiers.SPAN_RANGE_SCAN_PARTITION);
     assertEquals(expectedPartitionSpans, partitionSpans.size());
     for (RecordingRequestTracer.RecordedSpan partitionSpan : partitionSpans) {
       assertSame(scanSpan, partitionSpan.parent);
       assertTrue(partitionSpan.ended, "range_scan_partition span should be ended");
+      assertEquals(RequestSpan.StatusCode.UNSET, partitionSpan.status);
     }
 
     List<RecordingRequestTracer.RecordedSpan> createSpans = tracer.spansNamed(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CREATE);

@@ -20,6 +20,7 @@ import com.couchbase.client.core.Core;
 import com.couchbase.client.core.Reactor;
 import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.api.kv.CoreKvParamValidators;
+import com.couchbase.client.core.cnc.CbTracing;
 import com.couchbase.client.core.cnc.RequestSpan;
 import com.couchbase.client.core.cnc.TracingIdentifiers;
 import com.couchbase.client.core.error.AuthenticationFailureException;
@@ -59,6 +60,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntUnaryOperator;
@@ -121,11 +123,12 @@ public class RangeScanOrchestrator {
       CoreKvParamValidators.validateScanParams(rangeScan, options);
 
       RequestSpan scanSpan = newScanSpan(options);
+      SharedSpan scan = new SharedSpan(scanSpan, null);
       return currentBucketTopology(options)
         .flatMapMany(topology -> streamForPartitions(
           topology,
           options,
-          scanSpan,
+          scan,
           (partition, start, partitionSpan) -> {
             byte[] actualStartTerm = start == null ? rangeScan.from().id().getBytes(UTF_8) : start;
             return RangeScanCreateRequest.forRangeScan(
@@ -139,7 +142,8 @@ public class RangeScanOrchestrator {
               partitionSpan
             );
           }))
-        .doFinally(signal -> scanSpan.end());
+        .doOnError(scan::recordError)
+        .doFinally(signal -> scan.release());
     });
   }
 
@@ -148,11 +152,12 @@ public class RangeScanOrchestrator {
       CoreKvParamValidators.validateScanParams(samplingScan, options);
 
       RequestSpan scanSpan = newScanSpan(options);
+      SharedSpan scan = new SharedSpan(scanSpan, null);
       return currentBucketTopology(options)
         .flatMapMany(topology -> streamForPartitions(
           topology,
           options,
-          scanSpan,
+          scan,
           (partition, ignored, partitionSpan) -> RangeScanCreateRequest.forSamplingScan(
             samplingScan,
             options,
@@ -164,7 +169,8 @@ public class RangeScanOrchestrator {
           )
         ))
         .take(samplingScan.limit())
-        .doFinally(signal -> scanSpan.end());
+        .doOnError(scan::recordError)
+        .doFinally(signal -> scan.release());
     });
   }
 
@@ -195,7 +201,7 @@ public class RangeScanOrchestrator {
   private Flux<CoreRangeScanItem> streamForPartitions(
     CouchbaseBucketTopology topology,
     CoreScanOptions options,
-    RequestSpan scanSpan,
+    SharedSpan scan,
     CreateRequestFactory createSupplier
   ) {
     final AtomicLong itemsStreamed = new AtomicLong();
@@ -212,7 +218,7 @@ public class RangeScanOrchestrator {
 
     List<Flux<CoreRangeScanItem>> partitionStreams = new ArrayList<>(numPartitions);
     for (short partition : partitions) {
-      partitionStreams.add(streamForPartitionWithSpan(partition, createSupplier, options, scanSpan));
+      partitionStreams.add(streamForPartitionWithSpan(partition, createSupplier, options, scan));
     }
 
     Flux<CoreRangeScanItem> stream = concurrency == 1
@@ -265,7 +271,7 @@ public class RangeScanOrchestrator {
 
   /**
    * Wraps the partition's stream in a span that lasts until the stream terminates,
-   * including any restarts.
+   * including any restarts, and until the partition's requests finish.
    * The span is not created until the stream is subscribed,
    * so a sampling scan that reaches its limit early creates no spans for partitions it never scans.
    */
@@ -273,26 +279,47 @@ public class RangeScanOrchestrator {
     short partition,
     CreateRequestFactory createSupplier,
     CoreScanOptions options,
-    RequestSpan scanSpan
+    SharedSpan scan
   ) {
     return Flux.defer(() -> {
+      if (!scan.tryRetain()) {
+        // The scan already finished (it was cancelled while this partition was being subscribed).
+        return Flux.empty();
+      }
       RequestSpan partitionSpan = core.context().coreResources().requestTracer()
-        .requestSpan(TracingIdentifiers.SPAN_RANGE_SCAN_PARTITION, scanSpan);
-      return streamForPartition(partition, createSupplier, options, partitionSpan)
-        .doFinally(signal -> partitionSpan.end());
+        .requestSpan(TracingIdentifiers.SPAN_RANGE_SCAN_PARTITION, scan.span());
+      SharedSpan partitionShared = new SharedSpan(partitionSpan, scan);
+      // After the retries, so a partition that restarts and then succeeds is not marked failed.
+      return streamForPartition(partition, createSupplier, options, partitionShared)
+        .doOnError(partitionShared::recordError)
+        .doFinally(signal -> partitionShared.release());
     });
   }
 
   private Flux<CoreRangeScanItem> streamForPartition(final short partition,
                                                      final CreateRequestFactory createSupplier,
                                                      final CoreScanOptions options,
-                                                     final RequestSpan partitionSpan) {
+                                                     final SharedSpan partitionShared) {
+    final RequestSpan partitionSpan = partitionShared.span();
     final AtomicReference<byte[]> lastStreamed = new AtomicReference<>();
     final AtomicBoolean needToCancel = new AtomicBoolean(false);
 
     return Flux.defer(() -> {
-        RangeScanCreateRequest request = createSupplier.create(partition, lastStreamed.get(), partitionSpan);
-        core.send(request);
+        // Hold the partition span for this attempt before sending the create request (a child of the span).
+        // The shielded flux below is subscribed later on another thread, too late to hold it:
+        // a cancellation in between would end the partition span while the request is in flight.
+        if (!partitionShared.tryRetain()) {
+          // The partition stream already finished (it was cancelled before this restart).
+          return Flux.empty();
+        }
+        RangeScanCreateRequest request;
+        try {
+          request = createSupplier.create(partition, lastStreamed.get(), partitionSpan);
+          core.send(request);
+        } catch (RuntimeException e) {
+          partitionShared.release();
+          throw e;
+        }
         Flux<CoreRangeScanItem> inner = Reactor
           .wrap(request, request.response(), true)
           .doOnError(err -> request.context().logicallyComplete(err))
@@ -319,7 +346,9 @@ public class RangeScanOrchestrator {
                 return completeWithError(request, new CouchbaseException(res.toString(), errorContext));
             }
           });
-        return Reactor.shieldFromCancellation(inner);
+        // The shield keeps the partition's requests running after the caller cancels,
+        // so the partition span must outlive them too.
+        return Reactor.shieldFromCancellation(inner.doFinally(signal -> partitionShared.release()));
       })
       .doOnNext(item -> lastStreamed.set(item.keyBytes()))
       .retryWhen(Retry.from(companion -> companion.map(rs -> {
@@ -427,4 +456,85 @@ public class RangeScanOrchestrator {
       .then();
   }
 
+  /**
+   * A span with several holders, ended when the last holder releases it.
+   * <p>
+   * A partition's requests keep running after the caller cancels the scan,
+   * because they are shielded from cancellation.
+   * Their spans end when they finish, and RFC 73 requires a parent span to outlive its children.
+   * So the partition span is held by the partition's stream and by each shielded attempt,
+   * and the scan span is held by the scan's stream and by each partition span.
+   */
+  private static final class SharedSpan {
+    private final RequestSpan span;
+    private final @Nullable SharedSpan parent;
+    private final AtomicInteger holders = new AtomicInteger(1);
+
+    /**
+     * Creates a span with one holder, the caller.
+     * The caller must already hold the parent (if any); the new span releases it when it ends.
+     */
+    SharedSpan(
+      RequestSpan span,
+      @Nullable SharedSpan parent
+    ) {
+      this.span = span;
+      this.parent = parent;
+    }
+
+    RequestSpan span() {
+      return span;
+    }
+
+    /**
+     * Adds a holder, unless the span has already ended.
+     *
+     * @return true if the caller now holds the span and must release it,
+     * or false if the span has already ended.
+     */
+    boolean tryRetain() {
+      while (true) {
+        int current = holders.get();
+        if (current == 0) {
+          return false;
+        }
+        if (holders.compareAndSet(current, current + 1)) {
+          return true;
+        }
+      }
+    }
+
+    /**
+     * Removes a holder, and ends the span (then releases the parent) if it was the last one.
+     * Does nothing if the span has already ended, so the span is never ended twice.
+     */
+    void release() {
+      while (true) {
+        int current = holders.get();
+        if (current == 0) {
+          return;
+        }
+        if (holders.compareAndSet(current, current - 1)) {
+          if (current == 1) {
+            span.end();
+            if (parent != null) {
+              parent.release();
+            }
+          }
+          return;
+        }
+      }
+    }
+
+    /**
+     * Marks the span as failed, like {@link com.couchbase.client.core.msg.RequestContext#endSpan}
+     * does for request spans. Does not end the span.
+     */
+    void recordError(Throwable err) {
+      if (!CbTracing.isInternalSpan(span)) {
+        span.recordException(err);
+        span.status(RequestSpan.StatusCode.ERROR);
+      }
+    }
+  }
 }

@@ -28,6 +28,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static java.util.stream.Collectors.toList;
 
@@ -37,13 +39,14 @@ import static java.util.stream.Collectors.toList;
 class RecordingRequestTracer implements RequestTracer {
 
   private final List<RecordedSpan> spans = new CopyOnWriteArrayList<>();
+  private final AtomicLong endSequence = new AtomicLong();
 
   @Override
   public RequestSpan requestSpan(
     String name,
     @Nullable RequestSpan parent
   ) {
-    RecordedSpan span = new RecordedSpan(name, parent);
+    RecordedSpan span = new RecordedSpan(name, parent, endSequence);
     spans.add(span);
     return span;
   }
@@ -72,14 +75,25 @@ class RecordingRequestTracer implements RequestTracer {
     final String name;
     final @Nullable RequestSpan parent;
     final Map<String, Object> attributes = new ConcurrentHashMap<>();
+    private final AtomicLong endSequence;
     volatile boolean ended;
+    final AtomicInteger endCount = new AtomicInteger();
+    volatile StatusCode status = StatusCode.UNSET;
+    final List<Throwable> exceptions = new CopyOnWriteArrayList<>();
+
+    /**
+     * Where this span's end falls among the ends of all the tracer's spans (starting at 1), or 0 if not ended.
+     */
+    volatile long endOrder;
 
     RecordedSpan(
       String name,
-      @Nullable RequestSpan parent
+      @Nullable RequestSpan parent,
+      AtomicLong endSequence
     ) {
       this.name = name;
       this.parent = parent;
+      this.endSequence = endSequence;
     }
 
     @Override
@@ -103,10 +117,18 @@ class RecordingRequestTracer implements RequestTracer {
 
     @Override
     public void status(StatusCode status) {
+      this.status = status;
+    }
+
+    @Override
+    public void recordException(Throwable err) {
+      exceptions.add(err);
     }
 
     @Override
     public void end() {
+      endCount.incrementAndGet();
+      endOrder = endSequence.incrementAndGet();
       ended = true;
     }
 
