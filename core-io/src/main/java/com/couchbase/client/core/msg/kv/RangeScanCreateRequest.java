@@ -33,6 +33,7 @@ import com.couchbase.client.core.kv.CoreRangeScanId;
 import com.couchbase.client.core.kv.CoreSamplingScan;
 import com.couchbase.client.core.kv.CoreScanOptions;
 import com.couchbase.client.core.msg.ResponseStatus;
+import com.couchbase.client.core.msg.ThresholdLoggingExemptRequest;
 import com.couchbase.client.core.retry.RetryStrategy;
 import com.couchbase.client.core.util.UnsignedLEB128;
 
@@ -55,7 +56,8 @@ import static com.couchbase.client.core.logging.RedactableArgument.redactUser;
 import static com.couchbase.client.core.util.CbCollections.mapOf;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeScanCreateResponse> {
+public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeScanCreateResponse>
+  implements ThresholdLoggingExemptRequest {
 
   private static final Random random = new Random();
 

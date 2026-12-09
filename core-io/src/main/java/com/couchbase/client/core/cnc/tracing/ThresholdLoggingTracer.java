@@ -24,6 +24,7 @@ import com.couchbase.client.core.cnc.events.tracing.OverThresholdRequestsRecorde
 import com.couchbase.client.core.env.ThresholdLoggingTracerConfig;
 import com.couchbase.client.core.error.TracerException;
 import com.couchbase.client.core.msg.Request;
+import com.couchbase.client.core.msg.ThresholdLoggingExemptRequest;
 import com.couchbase.client.core.util.HostAndPort;
 import com.couchbase.client.core.util.NanoTimestamp;
 import com.couchbase.client.core.util.NativeImageHelper;
@@ -159,7 +160,7 @@ public class ThresholdLoggingTracer implements RequestTracer {
     try {
       if (span.requestContext() != null) {
         final Request<?> request = span.requestContext().request();
-        if (isOverThreshold(request)) {
+        if (isOverThreshold(request) && !excludedFromThresholdLogging(request)) {
           if (!overThresholdQueue.offer(request)) {
             // TODO: what to do if dropped because queue full? raise event?
           }
@@ -168,6 +169,13 @@ public class ThresholdLoggingTracer implements RequestTracer {
     } catch (Exception ex) {
       throw new TracerException("Failed to finish ThresholdRequestSpan", ex);
     }
+  }
+
+  /**
+   * Returns true if the request should never be reported, however long it takes.
+   */
+  static boolean excludedFromThresholdLogging(final Request<?> request) {
+    return request instanceof ThresholdLoggingExemptRequest;
   }
 
   /**

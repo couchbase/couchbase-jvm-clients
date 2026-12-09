@@ -27,6 +27,7 @@ import com.couchbase.client.core.io.netty.kv.MemcacheProtocol;
 import com.couchbase.client.core.kv.CoreRangeScanId;
 import com.couchbase.client.core.kv.CoreScanOptions;
 import com.couchbase.client.core.msg.ResponseStatus;
+import com.couchbase.client.core.msg.ThresholdLoggingExemptRequest;
 
 
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.Opcode.RANGE_SCAN_CANCEL;
@@ -37,7 +38,8 @@ import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.noDatatype;
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.noKey;
 
 @Stability.Internal
-public class RangeScanCancelRequest extends PredeterminedPartitionRequest<RangeScanCancelResponse> {
+public class RangeScanCancelRequest extends PredeterminedPartitionRequest<RangeScanCancelResponse>
+  implements ThresholdLoggingExemptRequest {
 
   private final CoreRangeScanId id;
 
