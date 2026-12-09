@@ -72,7 +72,14 @@ public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeS
 
   private final Optional<MutationToken> mutationToken;
 
+  /**
+   * @param startTerm the key to start scanning from.
+   * @param startExclusive whether the scan excludes the start term.
+   * Not always the same as {@code rangeScan.from().exclusive()}, since a scan
+   * resumed from the last streamed key always excludes that key.
+   */
   public static RangeScanCreateRequest forRangeScan(byte[] startTerm,
+                                                    boolean startExclusive,
                                                     CoreRangeScan rangeScan,
                                                     CoreScanOptions options,
                                                     short partition,
@@ -82,7 +89,7 @@ public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeS
                                                     @Nullable RequestSpan parentSpan) {
     return new RangeScanCreateRequest(
       startTerm,
-      rangeScan.from().exclusive(),
+      startExclusive,
       rangeScan.to().id().getBytes(UTF_8),
       rangeScan.to().exclusive(),
       0,
@@ -158,6 +165,28 @@ public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeS
         tip.provideAttr(TracingAttribute.RANGE_SCAN_SEED, span, seed);
       }
     }
+  }
+
+  /**
+   * Returns the start term, or null if this is a sampling scan.
+   */
+  public byte[] startTerm() {
+    return startTerm;
+  }
+
+  public boolean startExclusive() {
+    return startExclusive;
+  }
+
+  /**
+   * Returns the end term, or null if this is a sampling scan.
+   */
+  public byte[] endTerm() {
+    return endTerm;
+  }
+
+  public boolean endExclusive() {
+    return endExclusive;
   }
 
   private boolean isRangeScanFlavour() {

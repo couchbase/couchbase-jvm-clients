@@ -57,6 +57,7 @@ import reactor.util.retry.Retry;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Deque;
 import java.util.List;
@@ -139,10 +140,19 @@ public class RangeScanOrchestrator {
           topology,
           options,
           scan,
+          false,
           (partition, start, partitionSpan) -> {
-            byte[] actualStartTerm = start == null ? rangeScan.from().id().getBytes(UTF_8) : start;
+            // RFC 73: A scan resumed after the last streamed key excludes that key,
+            // even if the user's "from" term is inclusive.
+            boolean resuming = start != null;
+            if (resuming && !rangeScan.to().exclusive() && Arrays.equals(start, rangeScan.to().id().getBytes(UTF_8))) {
+              // The last streamed key was the inclusive "to" term, so the partition has nothing left to scan.
+              // Resuming would send a range whose exclusive start comes after its end.
+              return null;
+            }
             return RangeScanCreateRequest.forRangeScan(
-              actualStartTerm,
+              resuming ? start : rangeScan.from().id().getBytes(UTF_8),
+              resuming || rangeScan.from().exclusive(),
               rangeScan,
               options,
               partition,
@@ -178,6 +188,7 @@ public class RangeScanOrchestrator {
           topology,
           options,
           scan,
+          true,
           (partition, ignored, partitionSpan) -> RangeScanCreateRequest.forSamplingScan(
             samplingScan,
             seed,
@@ -233,8 +244,9 @@ public class RangeScanOrchestrator {
     /**
      * @param start The term to resume from after a partition scan restarts, or null to start from the beginning.
      * @param parentSpan The partition's span.
+     * @return The create request, or null if the partition has nothing left to scan.
      */
-    RangeScanCreateRequest create(
+    @Nullable RangeScanCreateRequest create(
       short partition,
       byte @Nullable [] start,
       RequestSpan parentSpan
@@ -245,6 +257,7 @@ public class RangeScanOrchestrator {
     CouchbaseBucketTopology topology,
     CoreScanOptions options,
     SharedSpan scan,
+    boolean sampling,
     CreateRequestFactory createSupplier
   ) {
     final AtomicLong itemsStreamed = new AtomicLong();
@@ -265,7 +278,7 @@ public class RangeScanOrchestrator {
 
     List<Flux<CoreRangeScanItem>> partitionStreams = new ArrayList<>(numPartitions);
     for (short partition : partitions) {
-      partitionStreams.add(streamForPartitionWithSpan(partition, createSupplier, options, scan));
+      partitionStreams.add(streamForPartitionWithSpan(partition, createSupplier, options, scan, sampling));
     }
 
     Flux<CoreRangeScanItem> stream = concurrency == 1
@@ -326,7 +339,8 @@ public class RangeScanOrchestrator {
     short partition,
     CreateRequestFactory createSupplier,
     CoreScanOptions options,
-    SharedSpan scan
+    SharedSpan scan,
+    boolean sampling
   ) {
     return Flux.defer(() -> {
       if (!scan.tryRetain()) {
@@ -340,7 +354,7 @@ public class RangeScanOrchestrator {
       }
       SharedSpan partitionShared = new SharedSpan(partitionSpan, scan);
       // After the retries, so a partition that restarts and then succeeds is not marked failed.
-      return streamForPartition(partition, createSupplier, options, partitionShared)
+      return streamForPartition(partition, createSupplier, options, partitionShared, sampling)
         .doOnError(partitionShared::recordError)
         .transform(partitionShared::releaseWhenDone);
     });
@@ -349,7 +363,8 @@ public class RangeScanOrchestrator {
   private Flux<CoreRangeScanItem> streamForPartition(final short partition,
                                                      final CreateRequestFactory createSupplier,
                                                      final CoreScanOptions options,
-                                                     final SharedSpan partitionShared) {
+                                                     final SharedSpan partitionShared,
+                                                     final boolean sampling) {
     final RequestSpan partitionSpan = partitionShared.span();
     final AtomicReference<byte[]> lastStreamed = new AtomicReference<>();
     final AtomicBoolean needToCancel = new AtomicBoolean(false);
@@ -365,6 +380,10 @@ public class RangeScanOrchestrator {
         RangeScanCreateRequest request;
         try {
           request = createSupplier.create(partition, lastStreamed.get(), partitionSpan);
+          if (request == null) {
+            partitionShared.release();
+            return Flux.empty();
+          }
           core.send(request);
         } catch (RuntimeException e) {
           partitionShared.release();
@@ -380,7 +399,7 @@ public class RangeScanOrchestrator {
                 return cancel(res.rangeScanId(), partition, options, partitionSpan)
                   .thenMany(Flux.empty());
               }
-              return continueScan(partition, res.rangeScanId(), options, needToCancel, partitionSpan);
+              return continueScan(partition, res.rangeScanId(), options, needToCancel, partitionSpan, sampling);
             }
 
             final KeyValueErrorContext errorContext = KeyValueErrorContext.completedRequest(request, res);
@@ -418,7 +437,8 @@ public class RangeScanOrchestrator {
                                                final CoreRangeScanId id,
                                                final CoreScanOptions options,
                                                final AtomicBoolean needToCancel,
-                                               final RequestSpan partitionSpan) {
+                                               final RequestSpan partitionSpan,
+                                               final boolean sampling) {
 
     final AtomicBoolean complete = new AtomicBoolean(false);
 
@@ -445,6 +465,13 @@ public class RangeScanOrchestrator {
             }
 
             final KeyValueErrorContext errorContext = KeyValueErrorContext.completedRequest(request, res);
+            if (sampling && endsSamplingSubstream(res.status())) {
+              // RFC 73: In a sampling scan, these failures are not retried and don't fail the overall scan.
+              // Instead, the partition's substream completes as if no more items are available.
+              complete.set(true);
+              request.context().logicallyComplete(new CouchbaseException("Sampling scan of partition " + partition + " ended early: " + res.status(), errorContext));
+              return Flux.empty();
+            }
             switch (res.status()) {
               case NOT_FOUND:
                 return completeWithError(request, new CouchbaseException("The range scan internal partition UUID could not be found on the server", errorContext));
@@ -478,6 +505,25 @@ public class RangeScanOrchestrator {
       })
       .repeat(() -> !complete.get())
       .filter(item -> !(item instanceof LastCoreRangeScanItem));
+  }
+
+  /**
+   * Returns true if a range scan continue response with this status should end
+   * a sampling scan's partition substream instead of failing (or restarting) it.
+   * Per RFC 73, this covers the "retryable with special handling" and
+   * "fatal (unless sampling scan)" statuses.
+   */
+  private static boolean endsSamplingSubstream(ResponseStatus status) {
+    switch (status) {
+      case NOT_MY_VBUCKET:
+      case NOT_FOUND:
+      case NO_ACCESS:
+      case UNKNOWN_COLLECTION:
+      case CANCELED:
+        return true;
+      default:
+        return false;
+    }
   }
 
   /**

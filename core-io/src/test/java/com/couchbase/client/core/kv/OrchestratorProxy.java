@@ -47,6 +47,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -55,6 +57,7 @@ import static com.couchbase.client.core.util.CbCollections.mapOf;
 import static com.couchbase.client.core.util.CbCollections.setOf;
 import static com.couchbase.client.core.util.MockUtil.mockCore;
 import static java.util.Collections.emptySet;
+import static java.util.stream.Collectors.toList;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
@@ -75,6 +78,26 @@ class OrchestratorProxy {
 
   private volatile Consumer<RangeScanCreateRequest> onCreateRequest = request -> {
   };
+
+  private final List<RangeScanCreateRequest> createRequests = new CopyOnWriteArrayList<>();
+
+  /**
+   * Items the current scan of each partition has yet to stream.
+   */
+  private final Map<Short, List<CoreRangeScanItem>> remainingItems = new ConcurrentHashMap<>();
+
+  private final Map<Short, ContinueFailure> continueFailures = new ConcurrentHashMap<>();
+
+  private static class ContinueFailure {
+    final int afterItems;
+    final ResponseStatus status;
+    boolean firstBatchSent;
+
+    ContinueFailure(int afterItems, ResponseStatus status) {
+      this.afterItems = afterItems;
+      this.status = status;
+    }
+  }
 
   private ClusterTopologyWithBucket newTopologyWithPartitionCount(int partitions, Set<BucketCapability> bucketCapabilities) {
     return new ClusterTopologyBuilder()
@@ -141,10 +164,14 @@ class OrchestratorProxy {
     doAnswer(invocation -> {
       RangeScanCreateRequest req = invocation.getArgument(0);
       onCreateRequest.accept(req);
+      createRequests.add(req);
       if (Objects.equals(failingPartition, req.partition())) {
         req.succeed(new RangeScanCreateResponse(ResponseStatus.INTERNAL_SERVER_ERROR, null));
         return null;
       }
+      remainingItems.put(req.partition(), data.get(req.partition()).stream()
+        .filter(item -> inRange(item.keyBytes(), req))
+        .collect(toList()));
       maxOpenScans.accumulateAndGet(openScans.incrementAndGet(), Math::max);
       Runnable respond = () -> req.succeed(new RangeScanCreateResponse(
         ResponseStatus.SUCCESS,
@@ -162,6 +189,15 @@ class OrchestratorProxy {
       RangeScanContinueRequest req = invocation.getArgument(0);
 
       short partition = reverseUuids.get(new String(req.rangeScanId().bytes(), StandardCharsets.UTF_8));
+      ContinueFailure failure = continueFailures.get(partition);
+      if (failure != null && failure.firstBatchSent) {
+        // Fail only once, so a restarted scan of this partition succeeds.
+        continueFailures.remove(partition);
+        openScans.decrementAndGet();
+        req.succeed(new RangeScanContinueResponse(failure.status, Sinks.many().multicast().onBackpressureBuffer(), false));
+        return null;
+      }
+
       if (!req.completed()) {
         req.succeed(new RangeScanContinueResponse(ResponseStatus.SUCCESS,
           Sinks.many().multicast().onBackpressureBuffer(), false)
@@ -170,8 +206,14 @@ class OrchestratorProxy {
       RangeScanContinueResponse res;
       try {
         res = req.response().get();
+        if (failure != null) {
+          // Send the items before the failure as a batch that isn't the last one.
+          failure.firstBatchSent = true;
+          res.feedItems(remainingItems.get(partition).subList(0, failure.afterItems), false, true);
+          return null;
+        }
         openScans.decrementAndGet();
-        res.feedItems(data.get(partition), true, true);
+        res.feedItems(remainingItems.get(partition), true, true);
       } catch (Exception ex) {
         throw new RuntimeException(ex);
       }
@@ -204,6 +246,52 @@ class OrchestratorProxy {
     CoreScanOptions scanOptions
   ) {
     return rangeScanOrchestrator.rangeScan(rangeScan, scanOptions);
+  }
+
+  /**
+   * Makes the scan of the given partition stream {@code afterItems} items,
+   * then answer the next range scan continue request with the given status.
+   * Fails only once; a later scan of the partition succeeds.
+   */
+  void failContinue(
+    short partition,
+    int afterItems,
+    ResponseStatus status
+  ) {
+    continueFailures.put(partition, new ContinueFailure(afterItems, status));
+  }
+
+  /**
+   * Returns the range scan create requests sent so far, in the order they were sent.
+   */
+  List<RangeScanCreateRequest> createRequests() {
+    return createRequests;
+  }
+
+  private static boolean inRange(
+    byte[] key,
+    RangeScanCreateRequest req
+  ) {
+    if (req.startTerm() == null) {
+      return true; // sampling scan
+    }
+    int vsStart = compareUnsigned(key, req.startTerm());
+    int vsEnd = compareUnsigned(key, req.endTerm());
+    return (req.startExclusive() ? vsStart > 0 : vsStart >= 0)
+      && (req.endExclusive() ? vsEnd < 0 : vsEnd <= 0);
+  }
+
+  private static int compareUnsigned(
+    byte[] a,
+    byte[] b
+  ) {
+    for (int i = 0; i < Math.min(a.length, b.length); i++) {
+      int result = Integer.compare(a[i] & 0xff, b[i] & 0xff);
+      if (result != 0) {
+        return result;
+      }
+    }
+    return Integer.compare(a.length, b.length);
   }
 
   List<CoreRangeScanItem> runRangeScan(final CoreRangeScan rangeScan, final CoreScanOptions scanOptions) {
