@@ -99,7 +99,11 @@ final class ServiceOperationRecorder {
       }
       if (callbackMicros >= 0) {
         if (histograms) {
-          b.callback.recordValue(Math.max(0, callbackMicros));
+          if (Flat.ON) {
+            b.fcallback.record(Math.max(0, callbackMicros));
+          } else {
+            b.callback.recordValue(Math.max(0, callbackMicros));
+          }
         }
         if (exactMax && callbackMicros > b.callbackMax) {
           b.callbackMax = callbackMicros;
@@ -115,7 +119,11 @@ final class ServiceOperationRecorder {
     long value = Math.max(0, latencyMicros);
     b.ops++;
     if (histograms) {
-      b.client.recordValue(value);
+      if (Flat.ON) {
+        b.fclient.record(value);
+      } else {
+        b.client.recordValue(value);
+      }
     }
     // Only reads the wall clock on a new max.  Strictly greater, so the first time is kept.
     if (exactMax && value > b.clientMax) {
@@ -124,7 +132,11 @@ final class ServiceOperationRecorder {
     }
     if (b.server != null && serverMicros > 0) {
       if (histograms) {
-        b.server.recordValue(serverMicros);
+        if (Flat.ON) {
+          b.fserver.record(serverMicros);
+        } else {
+          b.server.recordValue(serverMicros);
+        }
       }
       if (exactMax && serverMicros > b.serverMax) {
         b.serverMax = serverMicros;
@@ -194,6 +206,13 @@ final class ServiceOperationRecorder {
       Shard s = current.get(si);
       Bucket b = flipped[si];
       opsDelta += b.ops;
+      if (Flat.ON) {
+        b.fclient.drainTo(b.client);
+        if (b.server != null) {
+          b.fserver.drainTo(b.server);
+        }
+        b.fcallback.drainTo(b.callback);
+      }
       client.add(b.client, b.clientMax, b.clientMaxMillis);
       if (b.server != null) {
         server.add(b.server, b.serverMax, 0);
@@ -251,6 +270,47 @@ final class ServiceOperationRecorder {
     }
   }
 
+  // THROWAWAY lean4: com.couchbase.perf.lean.hist=hdr|flat.  flat: the hot path just increments a log-linear count, with
+  // the same buckets as a 2-significant-digit HdrHistogram (lowest discernible value 1): values 0-255 exactly, then 128
+  // sub-buckets per power of 2.  No min/max/total bookkeeping, no resize path.  Folded into the Histogram at harvest.
+  static final class Flat {
+    static final boolean ON = "flat".equals(System.getProperty("com.couchbase.perf.lean.hist", "hdr"));
+    static {
+      System.err.println("PERF VARIANT lean4 hist=" + (ON ? "flat" : "hdr"));
+    }
+    static final int MAX_SHIFT = 33;
+    static final long MAX_VALUE = (1L << (MAX_SHIFT + 8)) - 1;
+    static final int LEN = (MAX_SHIFT << 7) + 256;
+    final long[] counts = new long[ON ? LEN : 0];
+
+    static int index(long v) {
+      int shift = 56 - Long.numberOfLeadingZeros(v | 255);
+      return (shift << 7) + (int) (v >>> shift);
+    }
+
+    static long valueAt(int i) {
+      if (i < 256) {
+        return i;
+      }
+      int shift = (i >> 7) - 1;
+      return (long) (i - (shift << 7)) << shift;
+    }
+
+    void record(long v) {
+      counts[index(Math.min(v, MAX_VALUE))]++;
+    }
+
+    void drainTo(Histogram h) {
+      long[] c = counts;
+      for (int i = 0; i < c.length; i++) {
+        if (c[i] != 0) {
+          h.recordValueWithCount(valueAt(i), c[i]);
+          c[i] = 0;
+        }
+      }
+    }
+  }
+
   // THROWAWAY lean3: every per-thread hot object is padded onto its own cache lines (128 bytes each side, beating the
   // adjacent-line prefetcher too), as GC may pack it next to an object another thread writes.  The int fills the
   // header gap so the JDK 15+ layout can't put a subclass field there.
@@ -266,6 +326,9 @@ final class ServiceOperationRecorder {
     final Histogram client = new Histogram(Bucket.SIGNIFICANT_DIGITS);
     @Nullable Histogram server;
     final Histogram callback = new Histogram(Bucket.SIGNIFICANT_DIGITS);
+    final Flat fclient = new Flat();
+    final Flat fserver = new Flat();
+    final Flat fcallback = new Flat();
     long clientMax = -1;
     long clientMaxMillis;
     long serverMax = -1;
