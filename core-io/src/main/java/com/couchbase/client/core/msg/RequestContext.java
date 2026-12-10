@@ -187,7 +187,7 @@ public class RequestContext extends CoreContext {
   // the IO thread's task queue, and the response), so are effectively single-writer.  The exceptions (e.g. a timeout
   // racing a response) can at worst misattribute a little time, which periodic stats accept.
   static {
-    System.err.println("PERF VARIANT lean+outbound");
+    System.err.println("PERF VARIANT lean+outbound lean7 createdAt cached");
   }
 
   private long phase;
@@ -215,6 +215,8 @@ public class RequestContext extends CoreContext {
   private final @Nullable PeriodicStatsCollector periodicStats;
   private final boolean phaseTimed;
   private final boolean attemptsRecorded;
+  // request.createdAt(), cached: phase transitions need it, and `request` is an interface.  0 if not phase timed.
+  private final long createdAtNanos;
 
   @Stability.Internal
   public RequestContext(CoreContext ctx, final Request<? extends Response> request) {
@@ -243,6 +245,8 @@ public class RequestContext extends CoreContext {
     this.periodicStats = stats;
     this.phaseTimed = stats != null && stats.perf.phases;
     this.attemptsRecorded = stats != null && stats.perf.recordOperation;
+    // Set before this context is constructed (BaseRequest).
+    this.createdAtNanos = phaseTimed ? request.createdAt() : 0;
   }
 
   /**
@@ -448,7 +452,7 @@ public class RequestContext extends CoreContext {
     if ((fromMask & (1 << (int) (current >>> PHASE_SHIFT))) == 0) {
       return;
     }
-    long offset = Math.max(0, (nowNanos != 0 ? nowNanos : System.nanoTime()) - request.createdAt());
+    long offset = Math.max(0, (nowNanos != 0 ? nowNanos : System.nanoTime()) - createdAtNanos);
     phase = ((long) to.ordinal() << PHASE_SHIFT) | (offset & PHASE_OFFSET_MASK);
     long elapsed = offset - (current & PHASE_OFFSET_MASK);
     if (elapsed > 0) {
