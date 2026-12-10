@@ -171,8 +171,7 @@ public class RequestContext extends CoreContext {
         case COMPRESS: return SDK.bit();
         // SDK as normal.  IO_WAIT/RETRY_WAIT in case a write skips the stamps before it.  COMPRESS if it threw.
         case OUTBOUND: return SDK.bit() | IO_WAIT.bit() | COMPRESS.bit() | RETRY_WAIT.bit();
-        // As OUTBOUND: writeStarted enters NETWORK directly.
-        case NETWORK: return SDK.bit() | IO_WAIT.bit() | COMPRESS.bit() | RETRY_WAIT.bit() | OUTBOUND.bit();
+        case NETWORK: return OUTBOUND.bit();
         case RETRY_WAIT: return SDK.bit() | CONN.bit() | IO_WAIT.bit() | COMPRESS.bit() | OUTBOUND.bit() | NETWORK.bit();
         // Idempotent.
         case DONE: return ~DONE.bit();
@@ -188,7 +187,7 @@ public class RequestContext extends CoreContext {
   // the IO thread's task queue, and the response), so are effectively single-writer.  The exceptions (e.g. a timeout
   // racing a response) can at worst misattribute a little time, which periodic stats accept.
   static {
-    System.err.println("PERF VARIANT lean");
+    System.err.println("PERF VARIANT lean+outbound");
   }
 
   private long phase;
@@ -492,10 +491,9 @@ public class RequestContext extends CoreContext {
   }
 
   // The handler is about to write the request (after encoding).  startNanos: System.nanoTime().
-  // Goes straight to NETWORK: OUTBOUND (handing the bytes to the OS) is merged into it, saving a transition.
   @Stability.Internal
   public void writeStarted(long startNanos) {
-    enterPhase(Phase.NETWORK, startNanos);
+    enterPhase(Phase.OUTBOUND, startNanos);
     attemptStarted(startNanos);
   }
 

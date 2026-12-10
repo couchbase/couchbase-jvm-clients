@@ -134,7 +134,7 @@ final class ServiceOperationRecorder {
 
   // Phases are final by now: the request has completed (RequestContext.Phase.DONE).
   private void recordPhases(Bucket b, RequestContext ctx) {
-    long net = ctx.phaseNanos(Phase.NETWORK) + ctx.phaseNanos(Phase.OUTBOUND);
+    long net = ctx.phaseNanos(Phase.NETWORK);
     long[] max = b.phaseMax;
     if (srvReported) {
       // Per request, before the max.  Server duration is in micros, and can slightly exceed what we measured.
@@ -146,6 +146,7 @@ final class ServiceOperationRecorder {
     max(max, ReqPhase.CONN, ctx.phaseNanos(Phase.CONN));
     max(max, ReqPhase.IO_WAIT, ctx.phaseNanos(Phase.IO_WAIT));
     max(max, ReqPhase.COMPRESS, ctx.phaseNanos(Phase.COMPRESS));
+    max(max, ReqPhase.OUT, ctx.phaseNanos(Phase.OUTBOUND));
     max(max, ReqPhase.NET, net);
     max(max, ReqPhase.RETRY, ctx.phaseNanos(Phase.RETRY_WAIT));
   }
