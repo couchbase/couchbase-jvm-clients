@@ -202,7 +202,11 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
         response.complete(result);
         return;
       }
-      long start = System.nanoTime();
+      // lean8: reuse the response arrival time if there is one (KV): the decode then counts as callback time.
+      long start = ctx.takeResponseNanos();
+      if (start == 0) {
+        start = System.nanoTime();
+      }
       ctx.requestCompleted(start);
       response.complete(result);
       recordCompletion(periodicStats, start);
