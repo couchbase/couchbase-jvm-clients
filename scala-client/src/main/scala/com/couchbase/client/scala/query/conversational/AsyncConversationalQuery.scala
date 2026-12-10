@@ -35,14 +35,14 @@ class AsyncConversationalQuery private[scala] (private val ops: CoreConversation
     *                  to get the keyspace of a `Collection`
     * @param options   any options - see [[ConversationalQuery.QueryOptions]] for documentation
     *
-    * @return a `Future` containing a `Success(Result)` (which includes any generated statement and
-    *         returned rows) if successful, else a `Failure`
+    * @return a `Future` containing a `Success(ConversationalQuery.Result)` (which includes any generated
+    *         statement and returned rows) if successful, else a `Failure`
     */
   def query(
       prompt: String,
       keyspaces: Seq[Keyspace],
       options: QueryOptions = QueryOptions.Default
-  ): Future[Result] = {
+  ): Future[ConversationalQuery.Result] = {
     convert(ops.queryAsync(prompt, ConversationalQuery.toCore(keyspaces), options.toCore))
       .map(result => convert(result))
   }
@@ -169,13 +169,13 @@ object AsyncConversationalQuery {
       * @param prompt  the natural-language prompt
       * @param options any options - see [[ConversationalQuery.Chat.AskOptions]] for documentation
       *
-      * @return a `Future` containing a `Success(Result)` (which includes any generated statement and
-      *         returned rows) if successful, else a `Failure`
+      * @return a `Future` containing a `Success(ConversationalQuery.Result)` (which includes any generated
+      *         statement and returned rows) if successful, else a `Failure`
       */
     def ask(
         prompt: String,
         options: Chat.AskOptions = Chat.AskOptions.Default
-    ): Future[Result] = {
+    ): Future[ConversationalQuery.Result] = {
       convert(ops.askAsync(state, prompt, options.toCore(inputs)))
         .map(result => convert(result))
     }

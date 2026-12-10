@@ -74,14 +74,14 @@ class ConversationalQuery private[scala] (private val ops: CoreConversationalQue
     *                  to get the keyspace of a `Collection`
     * @param options   any options - see [[ConversationalQuery.QueryOptions]] for documentation
     *
-    * @return a `Try` containing a `Success(Result)` (which includes any generated statement and
-    *         returned rows) if successful, else a `Failure`
+    * @return a `Try` containing a `Success(ConversationalQuery.Result)` (which includes any generated
+    *         statement and returned rows) if successful, else a `Failure`
     */
   def query(
       prompt: String,
       keyspaces: Seq[Keyspace],
       options: QueryOptions = QueryOptions.Default
-  ): Try[Result] = {
+  ): Try[ConversationalQuery.Result] = {
     Try(ops.queryBlocking(prompt, toCore(keyspaces), options.toCore))
       .map(result => convert(result))
   }
@@ -294,7 +294,7 @@ object ConversationalQuery {
       copy(output = Some(value))
 
     /** Controls whether the query service uses its configured Knowledge entries.  If unset, the query service's
-      * default applies, which is currently false.
+      * default applies.
       *
       * Knowledge entries are managed with ordinary query statements.  Their content may be sent to the model provider,
       * so do not store secrets in them.
@@ -692,8 +692,8 @@ object ConversationalQuery {
       *
       * The query service accepts whole seconds; the SDK rounds up any fraction of a second.
       *
-      * The query service's default and minimum are currently one hour.  The SDK does not check the minimum; the query
-      * service rejects a smaller value, and the operation then fails with `InvalidArgumentException`.
+      * If unset, the query service's default applies.  The query service has a minimum, which the SDK does not check;
+      * the query service rejects a smaller value, and the operation then fails with `InvalidArgumentException`.
       *
       * The timeout must be positive and finite, otherwise the operation fails with `InvalidArgumentException`.
       *
@@ -702,7 +702,7 @@ object ConversationalQuery {
     def inactivityTimeout(value: Duration): BeginChatOptions = copy(inactivityTimeout = Some(value))
 
     /** Controls whether the query service uses its configured Knowledge entries for this chat.  If unset, the query
-      * service's default applies, which is currently false.
+      * service's default applies.
       *
       * Knowledge entries are managed with ordinary query statements.  Their content may be sent to the model provider,
       * so do not store secrets in them.
@@ -829,13 +829,13 @@ object ConversationalQuery {
       * @param prompt  the natural-language prompt
       * @param options any options - see [[Chat.AskOptions]] for documentation
       *
-      * @return a `Try` containing a `Success(Result)` (which includes any generated statement and
-      *         returned rows) if successful, else a `Failure`
+      * @return a `Try` containing a `Success(ConversationalQuery.Result)` (which includes any generated
+      *         statement and returned rows) if successful, else a `Failure`
       */
     def ask(
         prompt: String,
         options: Chat.AskOptions = Chat.AskOptions.Default
-    ): Try[Result] = {
+    ): Try[ConversationalQuery.Result] = {
       Try(ops.askBlocking(state, prompt, options.toCore(inputs)))
         .map(result => convert(result))
     }
