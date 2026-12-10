@@ -54,13 +54,26 @@ class PeriodicStatsPerfBench {
     String op = System.getProperty("bench.op", "get");
 
     try (Cluster cluster = Cluster.connect("couchbase://localhost", ClusterOptions.clusterOptions("Administrator", "password")
-      .environment(env -> env.periodicStatsConfig(c -> c.mode(PeriodicStatsConfig.Mode.valueOf(mode)))))) {
+      .environment(env -> env.periodicStatsConfig(c -> { c.mode(PeriodicStatsConfig.Mode.valueOf(mode)); if (Boolean.getBoolean("bench.breakdown")) { c.breakdownOnAvgProcessCpuPercent(1); } })))) {
       Bucket bucket = cluster.bucket("default");
       Collection collection = bucket.defaultCollection();
       bucket.waitUntilReady(Duration.ofSeconds(30));
 
       for (int i = 0; i < pool; i++) {
         collection.upsert("doc-" + i, "{\"field\":\"value\"}");
+      }
+
+      // bench.loopCpu: pin the KV event-loop threads to this CPU alone (run the JVM with taskset excluding it), to
+      // reproduce the EC2 rig's ceiling, where one saturated event loop caps throughput.
+      String loopCpu = System.getProperty("bench.loopCpu");
+      if (loopCpu != null) {
+        String myPid = java.lang.management.ManagementFactory.getRuntimeMXBean().getName().split("@")[0];
+        for (java.io.File task : new java.io.File("/proc/" + myPid + "/task").listFiles()) {
+          String comm = new String(java.nio.file.Files.readAllBytes(new java.io.File(task, "comm").toPath())).trim();
+          if (comm.startsWith("cb-io-kv")) {
+            new ProcessBuilder("taskset", "-pc", loopCpu, task.getName()).inheritIO().start().waitFor();
+          }
+        }
       }
 
       LongAdder ops = new LongAdder();
@@ -102,6 +115,32 @@ class PeriodicStatsPerfBench {
       Process perf = new ProcessBuilder("perf", "stat", "-x", ",", "-o", perfOut.getPath(),
         "-e", "instructions:u,cycles:u,cache-misses:u,instructions:k,cycles:k", "-p", pid, "--", "sleep", String.valueOf(seconds))
         .redirectErrorStream(true).start();
+      // The FIT/PERF EC2 rig is capped by the one busy KV event-loop thread, so measure what lands on it.
+      java.lang.management.ThreadMXBean tmx = java.lang.management.ManagementFactory.getThreadMXBean();
+      List<Long> loopIds = new ArrayList<>();
+      for (Thread t : Thread.getAllStackTraces().keySet()) {
+        if (t.getName().startsWith("cb-io-kv")) {
+          loopIds.add(t.getId());
+        }
+      }
+      long[] loopCpuBefore = new long[loopIds.size()];
+      long[] loopUserBefore = new long[loopIds.size()];
+      for (int i = 0; i < loopIds.size(); i++) {
+        loopCpuBefore[i] = tmx.getThreadCpuTime(loopIds.get(i));
+        loopUserBefore[i] = tmx.getThreadUserTime(loopIds.get(i));
+      }
+      // Native tids of the event-loop threads, for perf stat -t.
+      List<String> loopTids = new ArrayList<>();
+      for (java.io.File task : new java.io.File("/proc/" + pid + "/task").listFiles()) {
+        String comm = new String(java.nio.file.Files.readAllBytes(new java.io.File(task, "comm").toPath())).trim();
+        if (comm.startsWith("cb-io-kv")) {
+          loopTids.add(task.getName());
+        }
+      }
+      java.io.File loopPerfOut = java.io.File.createTempFile("bench-perf-loop", ".csv");
+      Process loopPerf = new ProcessBuilder("perf", "stat", "-x", ",", "-o", loopPerfOut.getPath(), "--per-thread",
+        "-e", "instructions:u,cycles:u,instructions:k,cycles:k", "-t", String.join(",", loopTids), "--", "sleep", String.valueOf(seconds))
+        .redirectErrorStream(true).start();
       long cpuBefore = os.getProcessCpuTime();
       long before = ops.sum();
       long start = System.nanoTime();
@@ -109,6 +148,21 @@ class PeriodicStatsPerfBench {
       long done = ops.sum() - before;
       double elapsed = (System.nanoTime() - start) / 1e9;
       double cpuMicrosPerOp = (os.getProcessCpuTime() - cpuBefore) / 1000.0 / done;
+      // Busiest event-loop thread (only one carries traffic with numKvConnections=1 against one node).
+      long busiestCpu = 0;
+      long busiestUser = 0;
+      long allLoopCpu = 0;
+      for (int i = 0; i < loopIds.size(); i++) {
+        long c = tmx.getThreadCpuTime(loopIds.get(i)) - loopCpuBefore[i];
+        long u = tmx.getThreadUserTime(loopIds.get(i)) - loopUserBefore[i];
+        allLoopCpu += c;
+        if (c > busiestCpu) {
+          busiestCpu = c;
+          busiestUser = u;
+        }
+      }
+      String loopStats = String.format(" loopThreads=%d loopBusy%%=%.1f loopCpuNs/op=%.0f loopUserNs/op=%.0f allLoopCpuNs/op=%.0f",
+        loopIds.size(), 100.0 * busiestCpu / (elapsed * 1e9), (double) busiestCpu / done, (double) busiestUser / done, (double) allLoopCpu / done);
       if (recording != null) {
         recording.getClass().getMethod("stop").invoke(recording);
         recording.getClass().getMethod("close").invoke(recording);
@@ -125,6 +179,18 @@ class PeriodicStatsPerfBench {
       }
       StringBuilder counters = new StringBuilder();
       sums.forEach((event, total) -> counters.append(String.format(" %s/op=%.0f", event, total / done)));
+      loopPerf.waitFor();
+      // --per-thread lines: "<comm>-<tid>,<count>,,<event>,..."; keep the busiest thread's numbers per event.
+      java.util.Map<String, Double> loopMax = new java.util.LinkedHashMap<>();
+      for (String line : java.nio.file.Files.readAllLines(loopPerfOut.toPath())) {
+        String[] f = line.split(",");
+        if (f.length > 3 && !f[1].isEmpty() && Character.isDigit(f[1].charAt(0))) {
+          String event = f[3].replaceAll("^cpu_[a-z]+/", "").replace("/", ":");
+          loopMax.merge(event, Double.parseDouble(f[1]), Math::max);
+        }
+      }
+      loopMax.forEach((event, total) -> counters.append(String.format(" loop.%s/op=%.0f", event, total / done)));
+      counters.append(loopStats);
       stop.set(true);
       for (Thread thread : workers) {
         thread.join();

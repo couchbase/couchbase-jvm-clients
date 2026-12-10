@@ -85,7 +85,41 @@ public class PeriodicStatsCollector {
 
   // Requests sent into this Core and not yet completed, including retries waiting on a backoff.  Counts requests, not
   // user operations: SDK-internal requests (e.g. config fetches) and sub-requests (e.g. each replica read) are included.
-  private final LongAdder inflight = new LongAdder();
+  // Per thread: requests started by (`started`) and completed on (`ended`) each thread, each written only by its own
+  // thread with ordered (unfenced) stores.  In flight = sum(started) - sum(ended).  Callers start requests and IO
+  // threads usually end them, so a shared counter would bounce its cache line between them on every request.
+  private final java.util.List<InflightShard> inflightShards = new java.util.concurrent.CopyOnWriteArrayList<>();
+  private final com.couchbase.client.core.deps.io.netty.util.concurrent.FastThreadLocal<InflightShard> inflightShard =
+    new com.couchbase.client.core.deps.io.netty.util.concurrent.FastThreadLocal<InflightShard>() {
+      @Override
+      protected InflightShard initialValue() {
+        InflightShard s = new InflightShard();
+        inflightShards.add(s);
+        return s;
+      }
+    };
+
+  private static final class InflightShard {
+    private static final java.util.concurrent.atomic.AtomicLongFieldUpdater<InflightShard> STARTED =
+      java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(InflightShard.class, "started");
+    private static final java.util.concurrent.atomic.AtomicLongFieldUpdater<InflightShard> ENDED =
+      java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(InflightShard.class, "ended");
+    volatile long started;
+    volatile long ended;
+  }
+
+  private long inflightNow() {
+    // Ended first: anything counted as ended was started earlier, so is in a `started` read after it.  Never negative.
+    long ended = 0;
+    for (InflightShard s : inflightShards) {
+      ended += s.ended;
+    }
+    long started = 0;
+    for (InflightShard s : inflightShards) {
+      started += s.started;
+    }
+    return Math.max(0, started - ended);
+  }
 
   // Requests of this Core waiting on a retry backoff in the Timer.  Not Timer.outstandingForRetry, which is shared
   // across Cores and also counts other Timer tasks (e.g. the HTTP pools' idle checks, always scheduled).
@@ -182,30 +216,10 @@ public class PeriodicStatsCollector {
     }
   }
 
-  // Once per request, when it completes (BaseRequest succeed/fail/cancel), so its phases are final.
-  public void recordRequestPhases(Request<?> request) {
-    if (!enabled || !perf.phases || com.couchbase.client.core.msg.RequestContext.PHASE_SKIP_RECORD || request.housekeeping() || !request.context().phaseSampled()) {
-      return;
-    }
-    ServiceType type = request.serviceTypeOrNull();
-    if (type == null) {
-      return;
-    }
-    try {
-      operationRecorder(type).recordPhases(request.context());
-    } catch (RuntimeException e) {
-      logger.debug("Failed to record request phases for periodic stats", e);
-    }
-  }
-
-  // Null if the error isn't counted.
-  private static @Nullable String errorName(ServiceType type, Throwable err) {
-    ErrorNames.Info info = ErrorNames.info(err);
-    return type == ServiceType.KV && info.controlFlow ? null : info.name;
-  }
-
-  // From BaseRequest, after completing its future.  Hot path.
-  public void recordCallback(Request<?> request, long nanos) {
+  // Once per request, when it completes (BaseRequest succeed/fail/cancel), after completing its future: its final
+  // attempt (see RequestContext.requestCompleted), its phases (now final), and how long completing the future took
+  // (callbackNanos, < 0 if not timed).  Hot path, usually on an IO thread: one critical section.
+  public void recordCompletion(Request<?> request, long callbackNanos) {
     if (!enabled || request.housekeeping()) {
       return;
     }
@@ -214,10 +228,22 @@ public class PeriodicStatsCollector {
       return; // Virtual service (transactions): not shown.
     }
     try {
-      operationRecorder(type).recordCallback(TimeUnit.NANOSECONDS.toMicros(nanos));
+      com.couchbase.client.core.msg.RequestContext ctx = request.context();
+      long attemptNanos = ctx.completedAttemptNanos();
+      operationRecorder(type).recordCompletion(
+        attemptNanos < 0 ? -1 : TimeUnit.NANOSECONDS.toMicros(attemptNanos),
+        ctx.completedAttemptServerMicros(),
+        perf.phases && ctx.phaseTimed() ? ctx : null,
+        callbackNanos < 0 ? -1 : TimeUnit.NANOSECONDS.toMicros(callbackNanos));
     } catch (RuntimeException e) {
-      logger.debug("Failed to record callback time for periodic stats", e);
+      logger.debug("Failed to record request completion for periodic stats", e);
     }
+  }
+
+  // Null if the error isn't counted.
+  private static @Nullable String errorName(ServiceType type, Throwable err) {
+    ErrorNames.Info info = ErrorNames.info(err);
+    return type == ServiceType.KV && info.controlFlow ? null : info.name;
   }
 
   private ServiceOperationRecorder operationRecorder(ServiceType type) {
@@ -241,11 +267,13 @@ public class PeriodicStatsCollector {
 
   // From BaseRequest.  Paired: each request that starts ends exactly once.  Hot path.
   public void inflightStarted() {
-    inflight.increment();
+    InflightShard s = inflightShard.get();
+    InflightShard.STARTED.lazySet(s, s.started + 1);
   }
 
   public void inflightEnded() {
-    inflight.decrement();
+    InflightShard s = inflightShard.get();
+    InflightShard.ENDED.lazySet(s, s.ended + 1);
   }
 
   // From Timer.  Paired: each retry scheduled ends exactly once, when its task fires or if scheduling fails.
@@ -402,8 +430,7 @@ public class PeriodicStatsCollector {
       sys.sample();
     }
     sampleWriteBuf();
-    // LongAdder.sum() isn't atomic, so may be briefly off under concurrent updates; fine for a peak.
-    inflightMax = Math.max(inflightMax, inflight.sum());
+    inflightMax = Math.max(inflightMax, inflightNow());
     retryWaitMax = Math.max(retryWaitMax, retryWait.sum());
   }
 

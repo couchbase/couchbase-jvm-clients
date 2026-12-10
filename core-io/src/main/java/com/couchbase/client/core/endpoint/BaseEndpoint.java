@@ -785,9 +785,7 @@ public abstract class BaseEndpoint implements Endpoint {
       channel
         .writeAndFlush(request)
         .addListener(f -> {
-          if (f.isSuccess()) {
-            request.context().enterPhase(RequestContext.Phase.NETWORK);
-          } else {
+          if (!f.isSuccess()) {
             EndpointContext context = endpointContext.get();
             Event.Severity severity = disconnect.get() ? Event.Severity.DEBUG : Event.Severity.WARN;
             context.environment().eventBus().publish(new EndpointWriteFailedEvent(severity, context, f.cause()));

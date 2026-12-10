@@ -17,10 +17,11 @@
 package com.couchbase.client.core.periodicstats;
 
 import com.couchbase.client.core.annotation.Stability;
+import com.couchbase.client.core.deps.io.netty.util.concurrent.FastThreadLocal;
+import com.couchbase.client.core.deps.org.HdrHistogram.Histogram;
+import com.couchbase.client.core.deps.org.HdrHistogram.WriterReaderPhaser;
 import com.couchbase.client.core.msg.RequestContext;
 import com.couchbase.client.core.msg.RequestContext.Phase;
-import com.couchbase.client.core.deps.org.HdrHistogram.Histogram;
-import com.couchbase.client.core.deps.org.HdrHistogram.Recorder;
 import com.couchbase.client.core.periodicstats.Window.LatencyData;
 import com.couchbase.client.core.periodicstats.Window.ReqPhase;
 import com.couchbase.client.core.periodicstats.Window.ReqPhases;
@@ -29,114 +30,142 @@ import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLongArray;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAdder;
 
 // Records operations for one service.
 //
-// record() is called on the hot path, from any thread, and is lock-free.  harvest() is called by the collector, one
-// thread at a time, and returns what was recorded since the previous harvest.
+// Recording is on the hot path, often on a KV event loop, which on a busy single-connection client is the throughput
+// ceiling.  So each recording thread writes to its own shard with plain (non-atomic) fields, inside one
+// WriterReaderPhaser critical section per request: two uncontended atomic increments, on a line no other thread writes.
+// harvest() is called by the collector, one thread at a time: it flips each shard's buckets and merges them.
 //
-// Nothing is lost or double counted, but an operation recorded while a harvest is running may be split across the two
-// windows (e.g. its count in one, its error or latency in the next).  This only affects the few operations completing
-// within microseconds of the boundary, which is itself only accurate to the scheduler's lag, and making it atomic would
-// put a shared phaser on the hot path.  One consequence: a window can have an error but no ops, so such windows must
-// still be shown.
+// Nothing is lost or double counted, but an operation recorded while a harvest is running may land in either window.
+// One consequence: a window can have an error but no ops, so such windows must still be shown.
 @Stability.Internal
 final class ServiceOperationRecorder {
-  // Counters are never reset (LongAdder.sumThenReset can lose concurrent updates); harvest takes the difference.
-  private final LongAdder ops = new LongAdder();
   private final ConcurrentHashMap<String, LongAdder> errors = new ConcurrentHashMap<>();
-  // Records application latency.
-  private final LatencyRecorder client;
-  // Records server_duration (KV only).
-  private final @Nullable LatencyRecorder server;
-  // Records callback time (see Window.ServiceOps.callback).  Every request, not just counted operations.
-  private final LatencyRecorder callback;
-  // Max nanos per Window.ReqPhase.  Reset by harvest().
-  // THROWAWAY: perf hunt, com.couchbase.perf.phaseMaxVariant=normal|padded|noMax
-  private static final String MAX_VARIANT = System.getProperty("com.couchbase.perf.phaseMaxVariant", "normal");
-  private static final boolean MAX_PADDED = MAX_VARIANT.equals("padded");
-  private static final boolean MAX_NONE = MAX_VARIANT.equals("noMax");
-  // padded: each slot on its own 64-byte line, with 2 lines of padding either side of the array.
-  private static final int MAX_STRIDE = MAX_PADDED ? 8 : 1;
-  private static final int MAX_LEAD = MAX_PADDED ? 16 : 0;
-  private long maxSink;
-  private final AtomicLongArray reqPhaseMaxNanos = new AtomicLongArray(MAX_LEAD * 2 + ReqPhase.VALUES.length * MAX_STRIDE);
   private final boolean srvReported;
+  private final boolean histograms;
+  private final boolean exactMax;
+
+  // Every shard ever created.  A shard outlives its thread, so what it recorded is still harvested.
+  private final List<Shard> shards = new CopyOnWriteArrayList<>();
+  private final FastThreadLocal<Shard> shard = new FastThreadLocal<Shard>() {
+    @Override
+    protected Shard initialValue() {
+      Shard s = new Shard(srvReported);
+      shards.add(s);
+      return s;
+    }
+  };
 
   // Only touched by harvest().
-  private long opsHarvested;
   private final Map<String, Long> errorsHarvested = new HashMap<>();
 
   ServiceOperationRecorder(boolean recordServerLatency, PerfToggles perf) {
-    this.client = new LatencyRecorder(true, perf);
-    this.callback = new LatencyRecorder(true, perf);
-    this.server = recordServerLatency ? new LatencyRecorder(false, perf) : null;
     this.srvReported = recordServerLatency;
+    this.histograms = perf.histograms;
+    this.exactMax = perf.exactMax;
   }
 
-  // One attempt.  serverMicros: 0 if not reported.
+  // One attempt, on its own (a retry).  serverMicros: 0 if not reported.
   void record(long latencyMicros, long serverMicros) {
-    ops.increment();
-    client.record(latencyMicros);
-    if (server != null && serverMicros > 0) {
-      server.record(serverMicros);
+    Shard s = shard.get();
+    long e = s.phaser.writerCriticalSectionEnter();
+    try {
+      recordAttempt(s.active, latencyMicros, serverMicros);
+    } finally {
+      s.phaser.writerCriticalSectionExit(e);
     }
   }
 
-  // An error the user sees: see PeriodicStatsCollector.recordError.
-  void recordError(String errorName) {
-    errors.computeIfAbsent(errorName, k -> new LongAdder()).increment();
+  // A request completing: its final attempt (latencyMicros < 0 if none), its phases (ctx null to skip), and its
+  // callback time (callbackMicros < 0 to skip).  All in one critical section.
+  void recordCompletion(long latencyMicros, long serverMicros, @Nullable RequestContext ctx, long callbackMicros) {
+    Shard s = shard.get();
+    long e = s.phaser.writerCriticalSectionEnter();
+    try {
+      Bucket b = s.active;
+      if (latencyMicros >= 0) {
+        recordAttempt(b, latencyMicros, serverMicros);
+      }
+      if (ctx != null) {
+        recordPhases(b, ctx);
+      }
+      if (callbackMicros >= 0) {
+        if (histograms) {
+          b.callback.recordValue(Math.max(0, callbackMicros));
+        }
+        if (exactMax && callbackMicros > b.callbackMax) {
+          b.callbackMax = callbackMicros;
+          b.callbackMaxMillis = System.currentTimeMillis();
+        }
+      }
+    } finally {
+      s.phaser.writerCriticalSectionExit(e);
+    }
+  }
+
+  private void recordAttempt(Bucket b, long latencyMicros, long serverMicros) {
+    long value = Math.max(0, latencyMicros);
+    b.ops++;
+    if (histograms) {
+      b.client.recordValue(value);
+    }
+    // Only reads the wall clock on a new max.  Strictly greater, so the first time is kept.
+    if (exactMax && value > b.clientMax) {
+      b.clientMax = value;
+      b.clientMaxMillis = System.currentTimeMillis();
+    }
+    if (b.server != null && serverMicros > 0) {
+      if (histograms) {
+        b.server.recordValue(serverMicros);
+      }
+      if (exactMax && serverMicros > b.serverMax) {
+        b.serverMax = serverMicros;
+      }
+    }
   }
 
   // Phases are final by now: the request has completed (RequestContext.Phase.DONE).
-  void recordPhases(RequestContext ctx) {
-    long net = ctx.phaseNanos(Phase.NETWORK);
+  private void recordPhases(Bucket b, RequestContext ctx) {
+    long net = ctx.phaseNanos(Phase.NETWORK) + ctx.phaseNanos(Phase.OUTBOUND);
+    long[] max = b.phaseMax;
     if (srvReported) {
       // Per request, before the max.  Server duration is in micros, and can slightly exceed what we measured.
       long srv = Math.min(net, TimeUnit.MICROSECONDS.toNanos(ctx.totalServerLatency()));
       net -= srv;
-      recordMax(ReqPhase.SRV, srv);
+      max(max, ReqPhase.SRV, srv);
     }
-    recordMax(ReqPhase.SDK, ctx.phaseNanos(Phase.SDK));
-    recordMax(ReqPhase.CONN, ctx.phaseNanos(Phase.CONN));
-    recordMax(ReqPhase.IO_WAIT, ctx.phaseNanos(Phase.IO_WAIT));
-    recordMax(ReqPhase.COMPRESS, ctx.phaseNanos(Phase.COMPRESS));
-    recordMax(ReqPhase.OUT, ctx.phaseNanos(Phase.OUTBOUND));
-    recordMax(ReqPhase.NET, net);
-    recordMax(ReqPhase.RETRY, ctx.phaseNanos(Phase.RETRY_WAIT));
+    max(max, ReqPhase.SDK, ctx.phaseNanos(Phase.SDK));
+    max(max, ReqPhase.CONN, ctx.phaseNanos(Phase.CONN));
+    max(max, ReqPhase.IO_WAIT, ctx.phaseNanos(Phase.IO_WAIT));
+    max(max, ReqPhase.COMPRESS, ctx.phaseNanos(Phase.COMPRESS));
+    max(max, ReqPhase.NET, net);
+    max(max, ReqPhase.RETRY, ctx.phaseNanos(Phase.RETRY_WAIT));
   }
 
-  // Usually just a read: only CASes on a new max.
-  private void recordMax(ReqPhase phase, long nanos) {
-    if (MAX_NONE) {
-      maxSink += nanos;
-      return;
-    }
-    int i = MAX_LEAD + phase.ordinal() * MAX_STRIDE;
-    long current = reqPhaseMaxNanos.get(i);
-    while (nanos > current && !reqPhaseMaxNanos.compareAndSet(i, current, nanos)) {
-      current = reqPhaseMaxNanos.get(i);
+  private static void max(long[] max, ReqPhase phase, long nanos) {
+    int i = phase.ordinal();
+    if (nanos > max[i]) {
+      max[i] = nanos;
     }
   }
 
-  void recordCallback(long micros) {
-    callback.record(micros);
+  // An error the user sees: see PeriodicStatsCollector.recordError.  Not hot: errors only.
+  void recordError(String errorName) {
+    errors.computeIfAbsent(errorName, k -> new LongAdder()).increment();
   }
 
   // Havesting is done at the end of each subwindow.  Capture the metrics during this subwindow and reset
   // for the next.
   // Null if nothing happened since the last harvest.
   @Nullable ServiceOps harvest() {
-    long opsTotal = ops.sum();
-    long opsDelta = opsTotal - opsHarvested;
-    opsHarvested = opsTotal;
-
     Map<String, Long> errorsDelta = new HashMap<>();
     errors.forEach((name, adder) -> {
       long total = adder.sum();
@@ -147,10 +176,34 @@ final class ServiceOperationRecorder {
       }
     });
 
-    LatencyData clientData = client.harvest();
-    LatencyData serverData = server == null ? null : server.harvest();
-    LatencyData callbackData = callback.harvest();
-    ReqPhases reqPhases = harvestReqPhases();
+    Merged client = new Merged();
+    Merged server = new Merged();
+    Merged callback = new Merged();
+    long opsDelta = 0;
+    long[] phaseMax = new long[ReqPhase.VALUES.length];
+    for (Shard s : shards) {
+      Bucket b = s.flip();
+      opsDelta += b.ops;
+      client.add(b.client, b.clientMax, b.clientMaxMillis);
+      if (b.server != null) {
+        server.add(b.server, b.serverMax, 0);
+      }
+      callback.add(b.callback, b.callbackMax, b.callbackMaxMillis);
+      for (int i = 0; i < phaseMax.length; i++) {
+        phaseMax[i] = Math.max(phaseMax[i], b.phaseMax[i]);
+      }
+      // Reused as the next active bucket.
+      b.reset();
+    }
+
+    LatencyData clientData = client.data(true);
+    LatencyData serverData = srvReported ? server.data(false) : null;
+    LatencyData callbackData = callback.data(true);
+    boolean anyPhase = false;
+    for (long m : phaseMax) {
+      anyPhase |= m != 0;
+    }
+    ReqPhases reqPhases = anyPhase ? new ReqPhases(phaseMax, srvReported) : null;
 
     if (opsDelta == 0 && errorsDelta.isEmpty() && clientData == null && serverData == null && callbackData == null
       && reqPhases == null) {
@@ -159,79 +212,91 @@ final class ServiceOperationRecorder {
     return new ServiceOps(opsDelta, errorsDelta, clientData, serverData, callbackData, reqPhases);
   }
 
-  // Null if no phase time was recorded since the last harvest.
-  private @Nullable ReqPhases harvestReqPhases() {
-    long[] maxNanos = new long[ReqPhase.VALUES.length];
-    boolean any = false;
-    for (int i = 0; i < maxNanos.length; i++) {
-      maxNanos[i] = reqPhaseMaxNanos.getAndSet(MAX_LEAD + i * MAX_STRIDE, 0);
-      any |= maxNanos[i] != 0;
-    }
-    return any ? new ReqPhases(maxNanos, srvReported) : null;
-  }
-
-  // Essentially an HdrHistogram Recorder, customised to our needs.
-  static final class LatencyRecorder {
+  // One latency, merged over shards at harvest.
+  private static final class Merged {
     // 2 significant digits (1% resolution) is plenty for p50/p99.  Auto-resizing, so memory follows the range seen.
-    private static final int SIGNIFICANT_DIGITS = 2;
+    final Histogram histogram = new Histogram(Bucket.SIGNIFICANT_DIGITS);
+    long max = -1;
+    long maxMillis;
 
-    private final Recorder histogram = new Recorder(SIGNIFICANT_DIGITS);
-    // Exact max, since the histogram's is rounded to a bucket boundary.
-    private final AtomicReference<@Nullable Max> max = new AtomicReference<>();
-    private final boolean trackMaxTime;
-    // THROWAWAY: perf regression hunt.
-    private final boolean histograms;
-    private final boolean exactMax;
-
-    LatencyRecorder(boolean trackMaxTime, PerfToggles perf) {
-      this.trackMaxTime = trackMaxTime;
-      this.histograms = perf.histograms;
-      this.exactMax = perf.exactMax;
-    }
-
-    void record(long micros) {
-      long value = Math.max(0, micros);
-      if (histograms) {
-        histogram.recordValue(value);
+    void add(Histogram h, long shardMax, long shardMaxMillis) {
+      if (h.getTotalCount() > 0) {
+        histogram.add(h);
       }
-      if (!exactMax) {
-        return;
-      }
-
-      // Only allocates, and reads the wall clock, on a new max.  Strictly greater, so the first time is kept.
-      Max current = max.get();
-      if (current != null && value <= current.micros) {
-        return;
-      }
-      Max candidate = new Max(value, trackMaxTime ? System.currentTimeMillis() : 0);
-      while (current == null || value > current.micros) {
-        if (max.compareAndSet(current, candidate)) {
-          return;
-        }
-        current = max.get();
+      // Ties keep the earliest time.
+      if (shardMax > max || (shardMax == max && shardMax >= 0 && shardMaxMillis < maxMillis)) {
+        max = shardMax;
+        maxMillis = shardMaxMillis;
       }
     }
 
-    @Nullable LatencyData harvest() {
-      Histogram h = histogram.getIntervalHistogram();
-      Max m = max.getAndSet(null);
-      if (h.getTotalCount() == 0 && m == null) {
+    @Nullable LatencyData data(boolean trackMaxTime) {
+      if (histogram.getTotalCount() == 0 && max < 0) {
         return null;
       }
-      // A max can land in a different window to its histogram entry, if recorded during a harvest.
-      long maxMicros = m != null ? m.micros : h.getMaxValue();
-      Instant maxAt = m != null && trackMaxTime ? Instant.ofEpochMilli(m.epochMillis) : null;
-      return new LatencyData(h, maxMicros, maxAt);
+      long maxMicros = max >= 0 ? max : histogram.getMaxValue();
+      Instant maxAt = max >= 0 && trackMaxTime ? Instant.ofEpochMilli(maxMillis) : null;
+      return new LatencyData(histogram, maxMicros, maxAt);
     }
   }
 
-  private static final class Max {
-    final long micros;
-    final long epochMillis;
+  // What one thread recorded in one window.  Plain fields: only the owning thread writes the active bucket, and only
+  // harvest() reads it, after flipping it out.
+  private static final class Bucket {
+    static final int SIGNIFICANT_DIGITS = 2;
 
-    Max(long micros, long epochMillis) {
-      this.micros = micros;
-      this.epochMillis = epochMillis;
+    long ops;
+    final Histogram client = new Histogram(SIGNIFICANT_DIGITS);
+    final @Nullable Histogram server;
+    final Histogram callback = new Histogram(SIGNIFICANT_DIGITS);
+    long clientMax = -1;
+    long clientMaxMillis;
+    long serverMax = -1;
+    long callbackMax = -1;
+    long callbackMaxMillis;
+    final long[] phaseMax = new long[ReqPhase.VALUES.length];
+
+    Bucket(boolean srvReported) {
+      server = srvReported ? new Histogram(SIGNIFICANT_DIGITS) : null;
+    }
+
+    void reset() {
+      ops = 0;
+      client.reset();
+      if (server != null) {
+        server.reset();
+      }
+      callback.reset();
+      clientMax = -1;
+      serverMax = -1;
+      callbackMax = -1;
+      java.util.Arrays.fill(phaseMax, 0);
+    }
+  }
+
+  private static final class Shard {
+    final WriterReaderPhaser phaser = new WriterReaderPhaser();
+    volatile Bucket active;
+    // Only touched by harvest().
+    Bucket inactive;
+
+    Shard(boolean srvReported) {
+      active = new Bucket(srvReported);
+      inactive = new Bucket(srvReported);
+    }
+
+    // Swaps in the (reset) inactive bucket, waits for writers still in the old one, and returns the old one.
+    Bucket flip() {
+      phaser.readerLock();
+      try {
+        Bucket old = active;
+        active = inactive;
+        phaser.flipPhase();
+        inactive = old;
+        return old;
+      } finally {
+        phaser.readerUnlock();
+      }
     }
   }
 }
