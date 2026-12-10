@@ -41,4 +41,5 @@ COPY --from=build /app/couchbase-jvm-clients/${SDK}-fit-performer/target/${SDK}-
 ENV LOG_LEVEL=INFO
 EXPOSE 8060
 
+ENV JAVA_TOOL_OPTIONS="-XX:+UnlockDiagnosticVMOptions -XX:+LogCompilation -XX:LogFile=/tmp/comp.log"
 ENTRYPOINT ["java", "-jar", "performer.jar"]
