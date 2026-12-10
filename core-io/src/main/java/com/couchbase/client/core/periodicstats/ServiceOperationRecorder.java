@@ -152,7 +152,7 @@ final class ServiceOperationRecorder {
   }
 
   private static void max(long[] max, ReqPhase phase, long nanos) {
-    int i = phase.ordinal();
+    int i = Bucket.PAD + phase.ordinal();
     if (nanos > max[i]) {
       max[i] = nanos;
     }
@@ -187,7 +187,7 @@ final class ServiceOperationRecorder {
     for (int i = 0; i < flipped.length; i++) {
       flipped[i] = current.get(i).flip();
     }
-    if (!Shard.PHASER) {
+    if (!Shard.USES_PHASER) {
       Shard.settle(current);
     }
     for (int si = 0; si < flipped.length; si++) {
@@ -200,7 +200,7 @@ final class ServiceOperationRecorder {
       }
       callback.add(b.callback, b.callbackMax, b.callbackMaxMillis);
       for (int i = 0; i < phaseMax.length; i++) {
-        phaseMax[i] = Math.max(phaseMax[i], b.phaseMax[i]);
+        phaseMax[i] = Math.max(phaseMax[i], b.phaseMax[Bucket.PAD + i]);
       }
       // Reused as the next active bucket.
       b.reset();
@@ -251,21 +251,34 @@ final class ServiceOperationRecorder {
     }
   }
 
+  // THROWAWAY lean3: every per-thread hot object is padded onto its own cache lines (128 bytes each side, beating the
+  // adjacent-line prefetcher too), as GC may pack it next to an object another thread writes.  The int fills the
+  // header gap so the JDK 15+ layout can't put a subclass field there.
+  abstract static class Pad0 {
+    int p;
+    long p00, p01, p02, p03, p04, p05, p06, p07, p08, p09, p10, p11, p12, p13, p14, p15;
+  }
+
   // What one thread recorded in one window.  Plain fields: only the owning thread writes the active bucket, and only
   // harvest() reads it, after flipping it out.
-  private static final class Bucket {
-    static final int SIGNIFICANT_DIGITS = 2;
-
+  abstract static class BucketFields extends Pad0 {
     long ops;
-    final Histogram client = new Histogram(SIGNIFICANT_DIGITS);
-    final @Nullable Histogram server;
-    final Histogram callback = new Histogram(SIGNIFICANT_DIGITS);
+    final Histogram client = new Histogram(Bucket.SIGNIFICANT_DIGITS);
+    @Nullable Histogram server;
+    final Histogram callback = new Histogram(Bucket.SIGNIFICANT_DIGITS);
     long clientMax = -1;
     long clientMaxMillis;
     long serverMax = -1;
     long callbackMax = -1;
     long callbackMaxMillis;
-    final long[] phaseMax = new long[ReqPhase.VALUES.length];
+    // Padded at both ends: index Bucket.PAD + ordinal.
+    final long[] phaseMax = new long[Bucket.PAD + ReqPhase.VALUES.length + Bucket.PAD];
+  }
+
+  private static final class Bucket extends BucketFields {
+    static final int SIGNIFICANT_DIGITS = 2;
+    static final int PAD = 16;
+    long q00, q01, q02, q03, q04, q05, q06, q07, q08, q09, q10, q11, q12, q13, q14, q15;
 
     Bucket(boolean srvReported) {
       server = srvReported ? new Histogram(SIGNIFICANT_DIGITS) : null;
@@ -285,24 +298,33 @@ final class ServiceOperationRecorder {
     }
   }
 
-  private static final class Shard {
-    // THROWAWAY: com.couchbase.perf.lean.writerSync=phaser|seq.
-    // phaser: a WriterReaderPhaser, two locked increments per record.
-    // seq: the owner thread bumps `seq` (odd while recording) with ordered stores only: no locked instruction, which
-    // on the IO thread, just after completing a future, stalls until the stores to the waiting caller's lines drain.
-    // The reader flips `active`, waits ~1ms (far beyond store visibility), then waits out any writer still odd.
-    static final boolean PHASER = "phaser".equals(System.getProperty("com.couchbase.perf.lean.writerSync", "seq"));
-    static {
-      System.err.println("PERF VARIANT writerSync=" + (PHASER ? "phaser" : "seq"));
-    }
-    private static final java.util.concurrent.atomic.AtomicLongFieldUpdater<Shard> SEQ =
-      java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(Shard.class, "seq");
-
+  abstract static class ShardFields extends Pad0 {
     final WriterReaderPhaser phaser = new WriterReaderPhaser();
     volatile long seq;
     volatile Bucket active;
     // Only touched by harvest().
     Bucket inactive;
+  }
+
+  private static final class Shard extends ShardFields {
+    // THROWAWAY: com.couchbase.perf.lean.writerSync=phaser|seq|seqlocked|none.
+    // phaser: a WriterReaderPhaser (a separate object), two locked increments per record.
+    // seq: the owner thread bumps `seq` (odd while recording) with ordered stores only.  The reader flips `active`, waits
+    // ~1ms (far beyond store visibility), then waits out any writer still odd.
+    // seqlocked: as seq, but with locked increments: same line as seq, same locked-op count as phaser.
+    // none: no writer sync at all (unsafe: harvest can race the writer).  Lower bound.
+    static final int PHASER = 0, SEQ_ORDERED = 1, SEQ_LOCKED = 2, NONE = 3;
+    static final int MODE;
+    static {
+      String m = System.getProperty("com.couchbase.perf.lean.writerSync", "seq");
+      MODE = "phaser".equals(m) ? PHASER : "seqlocked".equals(m) ? SEQ_LOCKED : "none".equals(m) ? NONE : SEQ_ORDERED;
+      System.err.println("PERF VARIANT lean3 padded writerSync=" + new String[]{"phaser", "seq", "seqlocked", "none"}[MODE]);
+    }
+    static final boolean USES_PHASER = MODE == PHASER;
+    private static final java.util.concurrent.atomic.AtomicLongFieldUpdater<ShardFields> SEQ =
+      java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(ShardFields.class, "seq");
+
+    long q00, q01, q02, q03, q04, q05, q06, q07, q08, q09, q10, q11, q12, q13, q14, q15;
 
     Shard(boolean srvReported) {
       active = new Bucket(srvReported);
@@ -310,8 +332,14 @@ final class ServiceOperationRecorder {
     }
 
     long enter() {
-      if (PHASER) {
+      if (MODE == PHASER) {
         return phaser.writerCriticalSectionEnter();
+      }
+      if (MODE == NONE) {
+        return 0;
+      }
+      if (MODE == SEQ_LOCKED) {
+        return SEQ.incrementAndGet(this);
       }
       long s = seq + 1;
       SEQ.lazySet(this, s);
@@ -319,17 +347,19 @@ final class ServiceOperationRecorder {
     }
 
     void exit(long e) {
-      if (PHASER) {
+      if (MODE == PHASER) {
         phaser.writerCriticalSectionExit(e);
-      } else {
+      } else if (MODE == SEQ_LOCKED) {
+        SEQ.incrementAndGet(this);
+      } else if (MODE == SEQ_ORDERED) {
         SEQ.lazySet(this, e + 1);
       }
     }
 
     // Swaps in the (reset) inactive bucket and returns the old one.  With the phaser, also waits for writers still in
-    // the old one; with seq, the caller must settle() before reading it.
+    // the old one; otherwise the caller must settle() before reading it.
     Bucket flip() {
-      if (!PHASER) {
+      if (!USES_PHASER) {
         Bucket old = active;
         active = inactive;
         return old;

@@ -99,13 +99,23 @@ public class PeriodicStatsCollector {
       }
     };
 
-  private static final class InflightShard {
-    private static final java.util.concurrent.atomic.AtomicLongFieldUpdater<InflightShard> STARTED =
-      java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(InflightShard.class, "started");
-    private static final java.util.concurrent.atomic.AtomicLongFieldUpdater<InflightShard> ENDED =
-      java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(InflightShard.class, "ended");
+  // THROWAWAY lean3: padded onto its own cache lines (see ServiceOperationRecorder.Pad0).
+  abstract static class InflightPad0 {
+    int p;
+    long p00, p01, p02, p03, p04, p05, p06, p07, p08, p09, p10, p11, p12, p13, p14, p15;
+  }
+
+  abstract static class InflightFields extends InflightPad0 {
     volatile long started;
     volatile long ended;
+  }
+
+  private static final class InflightShard extends InflightFields {
+    private static final java.util.concurrent.atomic.AtomicLongFieldUpdater<InflightFields> STARTED =
+      java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(InflightFields.class, "started");
+    private static final java.util.concurrent.atomic.AtomicLongFieldUpdater<InflightFields> ENDED =
+      java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(InflightFields.class, "ended");
+    long q00, q01, q02, q03, q04, q05, q06, q07, q08, q09, q10, q11, q12, q13, q14, q15;
   }
 
   private long inflightNow() {
