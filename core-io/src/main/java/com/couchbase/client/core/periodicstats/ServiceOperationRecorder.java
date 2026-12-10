@@ -76,11 +76,11 @@ final class ServiceOperationRecorder {
   // One attempt, on its own (a retry).  serverMicros: 0 if not reported.
   void record(long latencyMicros, long serverMicros) {
     Shard s = shard.get();
-    long e = s.phaser.writerCriticalSectionEnter();
+    long e = s.enter();
     try {
       recordAttempt(s.active, latencyMicros, serverMicros);
     } finally {
-      s.phaser.writerCriticalSectionExit(e);
+      s.exit(e);
     }
   }
 
@@ -88,7 +88,7 @@ final class ServiceOperationRecorder {
   // callback time (callbackMicros < 0 to skip).  All in one critical section.
   void recordCompletion(long latencyMicros, long serverMicros, @Nullable RequestContext ctx, long callbackMicros) {
     Shard s = shard.get();
-    long e = s.phaser.writerCriticalSectionEnter();
+    long e = s.enter();
     try {
       Bucket b = s.active;
       if (latencyMicros >= 0) {
@@ -107,7 +107,7 @@ final class ServiceOperationRecorder {
         }
       }
     } finally {
-      s.phaser.writerCriticalSectionExit(e);
+      s.exit(e);
     }
   }
 
@@ -182,8 +182,17 @@ final class ServiceOperationRecorder {
     Merged callback = new Merged();
     long opsDelta = 0;
     long[] phaseMax = new long[ReqPhase.VALUES.length];
-    for (Shard s : shards) {
-      Bucket b = s.flip();
+    List<Shard> current = new java.util.ArrayList<>(shards);
+    Bucket[] flipped = new Bucket[current.size()];
+    for (int i = 0; i < flipped.length; i++) {
+      flipped[i] = current.get(i).flip();
+    }
+    if (!Shard.PHASER) {
+      Shard.settle(current);
+    }
+    for (int si = 0; si < flipped.length; si++) {
+      Shard s = current.get(si);
+      Bucket b = flipped[si];
       opsDelta += b.ops;
       client.add(b.client, b.clientMax, b.clientMaxMillis);
       if (b.server != null) {
@@ -195,6 +204,7 @@ final class ServiceOperationRecorder {
       }
       // Reused as the next active bucket.
       b.reset();
+      s.inactive = b;
     }
 
     LatencyData clientData = client.data(true);
@@ -276,7 +286,20 @@ final class ServiceOperationRecorder {
   }
 
   private static final class Shard {
+    // THROWAWAY: com.couchbase.perf.lean.writerSync=phaser|seq.
+    // phaser: a WriterReaderPhaser, two locked increments per record.
+    // seq: the owner thread bumps `seq` (odd while recording) with ordered stores only: no locked instruction, which
+    // on the IO thread, just after completing a future, stalls until the stores to the waiting caller's lines drain.
+    // The reader flips `active`, waits ~1ms (far beyond store visibility), then waits out any writer still odd.
+    static final boolean PHASER = "phaser".equals(System.getProperty("com.couchbase.perf.lean.writerSync", "seq"));
+    static {
+      System.err.println("PERF VARIANT writerSync=" + (PHASER ? "phaser" : "seq"));
+    }
+    private static final java.util.concurrent.atomic.AtomicLongFieldUpdater<Shard> SEQ =
+      java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(Shard.class, "seq");
+
     final WriterReaderPhaser phaser = new WriterReaderPhaser();
+    volatile long seq;
     volatile Bucket active;
     // Only touched by harvest().
     Bucket inactive;
@@ -286,18 +309,56 @@ final class ServiceOperationRecorder {
       inactive = new Bucket(srvReported);
     }
 
-    // Swaps in the (reset) inactive bucket, waits for writers still in the old one, and returns the old one.
+    long enter() {
+      if (PHASER) {
+        return phaser.writerCriticalSectionEnter();
+      }
+      long s = seq + 1;
+      SEQ.lazySet(this, s);
+      return s;
+    }
+
+    void exit(long e) {
+      if (PHASER) {
+        phaser.writerCriticalSectionExit(e);
+      } else {
+        SEQ.lazySet(this, e + 1);
+      }
+    }
+
+    // Swaps in the (reset) inactive bucket and returns the old one.  With the phaser, also waits for writers still in
+    // the old one; with seq, the caller must settle() before reading it.
     Bucket flip() {
+      if (!PHASER) {
+        Bucket old = active;
+        active = inactive;
+        return old;
+      }
       phaser.readerLock();
       try {
         Bucket old = active;
         active = inactive;
         phaser.flipPhase();
-        inactive = old;
         return old;
       } finally {
         phaser.readerUnlock();
       }
     }
+
+    // After flipping every shard: waits until no writer can still be in an old bucket.
+    static void settle(List<Shard> shards) {
+      java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+      for (Shard s : shards) {
+        long v = s.seq;
+        if ((v & 1) == 0) {
+          continue;
+        }
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100);
+        while (s.seq == v && System.nanoTime() < deadline) {
+          java.util.concurrent.locks.LockSupport.parkNanos(10_000);
+        }
+      }
+    }
   }
+
 }
