@@ -244,7 +244,7 @@ public class PeriodicStatsCollector {
   // land in the next window, as already accepted.
   static final boolean DEFER = !"false".equals(System.getProperty("com.couchbase.perf.lean.defer", "true"));
   static {
-    System.err.println("PERF VARIANT lean6 defer=" + DEFER + "; lean9 JDK ThreadLocal");
+    System.err.println("PERF VARIANT lean6 defer=" + DEFER + "; lean9 JDK ThreadLocal; lean10 small succeed");
   }
   private static final long DRAIN_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
 

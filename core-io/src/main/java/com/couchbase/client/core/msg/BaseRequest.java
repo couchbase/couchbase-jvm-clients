@@ -192,24 +192,45 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
     }
   }
 
+  // lean10: succeed() stays within MaxInlineSize (35 bytecodes), like base's, so it is always inlined.  At 88 bytes it
+  // got its own C2 compile, which inlined response.complete()'s whole callback chain (~6 KB of code), and then every
+  // hot caller refused it as "already compiled into a big method".  The stats work is in two small helpers either
+  // side of response.complete(), which keep it out of their own standalone compiles.
   @Override
   public void succeed(R result) {
     if (STATE_UPDATER.compareAndSet(this, State.INCOMPLETE, State.SUCCEEDED)) {
-      cancelTimeoutRegistration();
-      releaseInflight();
-      PeriodicStatsCollector periodicStats = ctx.periodicStats();
-      if (periodicStats == null) {
-        response.complete(result);
-        return;
-      }
-      // lean8: reuse the response arrival time if there is one (KV): the decode then counts as callback time.
-      long start = ctx.takeResponseNanos();
-      if (start == 0) {
-        start = System.nanoTime();
-      }
-      ctx.requestCompleted(start);
+      beforeSucceed();
       response.complete(result);
-      recordCompletion(periodicStats, start);
+      afterSucceed();
+    }
+  }
+
+  // Stats only: when the completion started, from beforeSucceed() to afterSucceed() on the same thread.  0 if no stats.
+  private long completionStartNanos;
+
+  private void beforeSucceed() {
+    cancelTimeoutRegistration();
+    releaseInflight();
+    PeriodicStatsCollector periodicStats = ctx.periodicStats();
+    if (periodicStats == null) {
+      return;
+    }
+    // lean8: reuse the response arrival time if there is one (KV): the decode then counts as callback time.
+    long start = ctx.takeResponseNanos();
+    if (start == 0) {
+      start = System.nanoTime();
+    }
+    ctx.requestCompleted(start);
+    completionStartNanos = start;
+  }
+
+  private void afterSucceed() {
+    long start = completionStartNanos;
+    if (start != 0) {
+      PeriodicStatsCollector periodicStats = ctx.periodicStats();
+      if (periodicStats != null) {
+        recordCompletion(periodicStats, start);
+      }
     }
   }
 
