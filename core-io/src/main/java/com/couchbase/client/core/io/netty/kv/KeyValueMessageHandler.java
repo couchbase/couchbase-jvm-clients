@@ -313,10 +313,8 @@ public class KeyValueMessageHandler extends ChannelDuplexHandler {
   public void write(final ChannelHandlerContext ctx, final Object msg, final ChannelPromise promise) {
     if (msg instanceof KeyValueRequest) {
       KeyValueRequest<Response> request = (KeyValueRequest<Response>) msg;
+      // lean8: no SDK stamp before encoding: IO_WAIT runs to writeStarted (or COMPRESS), so includes the encode.
       RequestContext rc = request.context();
-      if (rc.phaseTimed()) {
-        rc.enterPhase(RequestContext.Phase.SDK, System.nanoTime());
-      }
 
       int opaque = request.opaque();
       writtenRequests.put(opaque, request);
