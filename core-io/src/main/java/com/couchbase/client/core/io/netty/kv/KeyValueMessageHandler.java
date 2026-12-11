@@ -313,16 +313,20 @@ public class KeyValueMessageHandler extends ChannelDuplexHandler {
   public void write(final ChannelHandlerContext ctx, final Object msg, final ChannelPromise promise) {
     if (msg instanceof KeyValueRequest) {
       KeyValueRequest<Response> request = (KeyValueRequest<Response>) msg;
-      request.context().enterPhase(RequestContext.Phase.SDK);
+      RequestContext rc = request.context();
+      if (rc.phaseTimed()) {
+        rc.enterPhase(RequestContext.Phase.SDK, System.nanoTime());
+      }
 
       int opaque = request.opaque();
       writtenRequests.put(opaque, request);
       try {
         ByteBuf encoded = request.encode(ctx.alloc(), opaque, channelContext);
-        // Before the write, as a failed write may synchronously start a retry.
-        request.context().writeStarted(System.nanoTime());
+        // Before the write, as a failed write may synchronously start a retry.  One timestamp for both.
+        long writeStart = System.nanoTime();
+        rc.writeStarted(writeStart);
         ctx.write(encoded, promise);
-        writtenRequestDispatchTimings.put(opaque, (Long) System.nanoTime());
+        writtenRequestDispatchTimings.put(opaque, (Long) writeStart);
         if (request.requestSpan() != null) {
           RequestTracer tracer = endpointContext.coreResources().requestTracer();
           RequestSpan dispatchSpan = tracer.requestSpan(TracingIdentifiers.SPAN_DISPATCH, request.requestSpan());
@@ -502,7 +506,8 @@ public class KeyValueMessageHandler extends ChannelDuplexHandler {
     request.context().serverLatency(serverTime);
 
     long start = writtenRequestDispatchTimings.remove(opaque);
-    request.context().dispatchLatency(System.nanoTime() - start);
+    long now = System.nanoTime();
+    request.context().dispatchLatency(now - start, now);
 
     RequestSpan dispatchSpan = writtenRequestDispatchSpans.remove(opaque);
     if (dispatchSpan != null) {
