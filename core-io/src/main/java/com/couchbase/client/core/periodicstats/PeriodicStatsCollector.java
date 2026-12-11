@@ -238,6 +238,117 @@ public class PeriodicStatsCollector {
     if (!enabled || request.housekeeping()) {
       return;
     }
+    if (DEFER && ring.get().offer(request, callbackNanos)) {
+      return;
+    }
+    recordCompletionNow(request, callbackNanos);
+  }
+
+  // THROWAWAY lean6: com.couchbase.perf.lean.defer=true|false (default true).  Moves recordCompletion's work (final
+  // attempt, phases, callback time: histograms and maxes) off the completing thread, usually a KV event loop: that
+  // thread only pushes the request onto its own single-producer ring.  A drain thread records them every millisecond.
+  // A full ring (the drainer stalled) falls back to recording inline.  A request completing just before a harvest may
+  // land in the next window, as already accepted.
+  static final boolean DEFER = !"false".equals(System.getProperty("com.couchbase.perf.lean.defer", "true"));
+  static {
+    System.err.println("PERF VARIANT lean6 defer=" + DEFER);
+  }
+  private static final long DRAIN_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
+
+  private final java.util.List<CompletionRing> rings = new java.util.concurrent.CopyOnWriteArrayList<>();
+  private final com.couchbase.client.core.deps.io.netty.util.concurrent.FastThreadLocal<CompletionRing> ring =
+    new com.couchbase.client.core.deps.io.netty.util.concurrent.FastThreadLocal<CompletionRing>() {
+      @Override
+      protected CompletionRing initialValue() {
+        CompletionRing r = new CompletionRing();
+        rings.add(r);
+        return r;
+      }
+    };
+  private volatile boolean draining;
+  private @Nullable Thread drainer;
+
+  // One consumer at a time: the drain thread, or stop() once it has exited.
+  private void drainAll() {
+    for (CompletionRing r : rings) {
+      r.drain(this);
+    }
+  }
+
+  private void drainLoop() {
+    while (draining) {
+      try {
+        drainAll();
+      } catch (Throwable t) {
+        logger.debug("Periodic stats drain failed", t);
+      }
+      java.util.concurrent.locks.LockSupport.parkNanos(DRAIN_NANOS);
+    }
+  }
+
+  abstract static class RingPad0 {
+    int p;
+    long p00, p01, p02, p03, p04, p05, p06, p07, p08, p09, p10, p11, p12, p13, p14, p15;
+  }
+
+  // Written by the producer only.
+  abstract static class RingProducer extends RingPad0 {
+    volatile long head;
+    long tailCache;
+  }
+
+  abstract static class RingPad1 extends RingProducer {
+    long q00, q01, q02, q03, q04, q05, q06, q07, q08, q09, q10, q11, q12, q13, q14, q15;
+  }
+
+  // Written by the consumer only.
+  abstract static class RingConsumer extends RingPad1 {
+    volatile long tail;
+  }
+
+  // Single producer (the thread owning it), single consumer (see drainAll).
+  static final class CompletionRing extends RingConsumer {
+    static final int SIZE = 8192;
+    static final int MASK = SIZE - 1;
+    private static final java.util.concurrent.atomic.AtomicLongFieldUpdater<RingProducer> HEAD =
+      java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(RingProducer.class, "head");
+    private static final java.util.concurrent.atomic.AtomicLongFieldUpdater<RingConsumer> TAIL =
+      java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(RingConsumer.class, "tail");
+    long r00, r01, r02, r03, r04, r05, r06, r07, r08, r09, r10, r11, r12, r13, r14, r15;
+    final Request<?>[] requests = new Request<?>[SIZE];
+    final long[] callbacks = new long[SIZE];
+
+    boolean offer(Request<?> request, long callbackNanos) {
+      long h = head;
+      if (h - tailCache >= SIZE) {
+        tailCache = tail;
+        if (h - tailCache >= SIZE) {
+          return false;
+        }
+      }
+      int i = (int) h & MASK;
+      requests[i] = request;
+      callbacks[i] = callbackNanos;
+      // Publishes the request, and everything written to it before, to the consumer.
+      HEAD.lazySet(this, h + 1);
+      return true;
+    }
+
+    void drain(PeriodicStatsCollector collector) {
+      long t = tail;
+      long h = head;
+      for (; t < h; t++) {
+        int i = (int) t & MASK;
+        Request<?> r = requests[i];
+        long cb = callbacks[i];
+        requests[i] = null;
+        collector.recordCompletionNow(r, cb);
+      }
+      TAIL.lazySet(this, t);
+    }
+  }
+
+  private void recordCompletionNow(Request<?> request, long callbackNanos) {
     ServiceType type = request.serviceTypeOrNull();
     if (type == null) {
       return; // Virtual service (transactions): not shown.
@@ -382,6 +493,14 @@ public class PeriodicStatsCollector {
       logger.warn("Failed to start periodic stats collection; periodic stats will not be available", e);
     }
 
+    if (DEFER) {
+      draining = true;
+      Thread t = new Thread(this::drainLoop, "cb-periodic-stats-drain");
+      t.setDaemon(true);
+      drainer = t;
+      t.start();
+    }
+
     if (perf.sampler) {
       try {
         sampleTask = requireNonNull(scheduler).schedulePeriodically(this::sample, SAMPLE_MILLIS, SAMPLE_MILLIS, TimeUnit.MILLISECONDS);
@@ -402,6 +521,18 @@ public class PeriodicStatsCollector {
     }
     if (sampleTask != null) {
       sampleTask.dispose();
+    }
+    Thread d = drainer;
+    if (d != null) {
+      draining = false;
+      try {
+        d.join(1000);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      if (!d.isAlive()) {
+        drainAll();
+      }
     }
     try {
       Instant now = Instant.now();
