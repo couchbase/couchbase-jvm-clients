@@ -179,6 +179,10 @@ final class ServiceOperationRecorder {
     }
   }
 
+  int shardCount() {
+    return shards.size();
+  }
+
   // Requests that weren't sampled: counted only.  A cumulative per-thread counter, single writer, so no locked ops.
   void countUnsampled(long attempts) {
     Shard s = shard.get();
