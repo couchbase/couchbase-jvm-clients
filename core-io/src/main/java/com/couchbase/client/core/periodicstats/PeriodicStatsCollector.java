@@ -74,6 +74,7 @@ public class PeriodicStatsCollector {
   private final boolean enabled;
   // THROWAWAY: perf regression hunt.
   public final PerfToggles perf;
+  private final int sampleEvery;
 
   // Indexed by ServiceType ordinal.  Created on a service's first operation, so unused services cost nothing.
   private final AtomicReferenceArray<@Nullable ServiceOperationRecorder> operations = new AtomicReferenceArray<>(SERVICE_TYPES.length);
@@ -161,7 +162,11 @@ public class PeriodicStatsCollector {
     this.eventBus = requireNonNull(eventBus);
     this.scheduler = requireNonNull(scheduler);
     this.enabled = config.mode() != PeriodicStatsConfig.Mode.DISABLED;
+    this.sampleEvery = config.sampleEvery();
     this.perf = PerfToggles.fromSystemProperties();
+    if (enabled && sampleEvery > 1) {
+      logger.info("Periodic stats: timing 1 request in {} (exact counts: {})", sampleEvery, SAMP_EXACT_COUNT);
+    }
     if (enabled && !perf.allOn()) {
       logger.info("Periodic stats perf toggles: {}", perf);
     }
@@ -172,6 +177,7 @@ public class PeriodicStatsCollector {
     this.eventBus = null;
     this.scheduler = null;
     this.enabled = false;
+    this.sampleEvery = 1;
     this.perf = PerfToggles.fromSystemProperties();
   }
 
@@ -181,6 +187,28 @@ public class PeriodicStatsCollector {
 
   public boolean enabled() {
     return enabled;
+  }
+
+  // See PeriodicStatsConfig.sampleEvery.
+  public int sampleEvery() {
+    return sampleEvery;
+  }
+
+  // THROWAWAY: com.couchbase.perf.samp.exactCount=true|false (default true).  Whether requests that aren't sampled are
+  // still counted (a per-thread counter, on the completing thread).  If false, n is the sampled count times sampleEvery.
+  static final boolean SAMP_EXACT_COUNT = !"false".equals(System.getProperty("com.couchbase.perf.samp.exactCount", "true"));
+
+  // Hot path: once per request that wasn't sampled (see RequestContext.sampled), when it completes.  Counts its attempts
+  // (approximated as 1 + its retries), so n stays exact.
+  public void countUnsampled(Request<?> request) {
+    if (!SAMP_EXACT_COUNT || request.housekeeping()) {
+      return;
+    }
+    ServiceType type = request.serviceTypeOrNull();
+    if (type == null) {
+      return;
+    }
+    operationRecorder(type).countUnsampled(1 + request.context().retryAttempts());
   }
 
   // Hot path: at the top of core-layer API methods, for RequestContext.phaseBeforeCreated.  0 if not timing.
@@ -371,7 +399,8 @@ public class PeriodicStatsCollector {
     ServiceOperationRecorder recorder = operations.get(index);
     if (recorder == null) {
       // Only KV reports server durations.
-      operations.compareAndSet(index, null, new ServiceOperationRecorder(type == ServiceType.KV, perf));
+      operations.compareAndSet(index, null,
+        new ServiceOperationRecorder(type == ServiceType.KV, perf, SAMP_EXACT_COUNT ? 1 : sampleEvery));
       recorder = operations.get(index);
     }
     return requireNonNull(recorder);
@@ -659,14 +688,14 @@ public class PeriodicStatsCollector {
       List<PeriodicStatsSnapshot> subSnapshots = new ArrayList<>();
       if (config.breakdownEnabled() && subWindows.size() > 1) {
         for (Window w : subWindows) {
-          subSnapshots.add(w.toSnapshot(Collections.emptyList(), Collections.emptyList()));
+          subSnapshots.add(w.toSnapshot(Collections.emptyList(), Collections.emptyList(), sampleEvery));
         }
       }
       Window merged = Window.merge(subWindows);
-      PeriodicStatsSnapshot snapshot = merged.toSnapshot(Collections.emptyList(), subSnapshots);
+      PeriodicStatsSnapshot snapshot = merged.toSnapshot(Collections.emptyList(), subSnapshots, sampleEvery);
       List<String> breakdownReasons = BreakdownTriggers.evaluate(config, snapshot);
       if (!breakdownReasons.isEmpty()) {
-        snapshot = merged.toSnapshot(breakdownReasons, subSnapshots);
+        snapshot = merged.toSnapshot(breakdownReasons, subSnapshots, sampleEvery);
       }
       PeriodicStatsResult result = new PeriodicStatsResult(snapshot);
 

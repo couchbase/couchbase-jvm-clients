@@ -214,6 +214,7 @@ public class RequestContext extends CoreContext {
 
   // The collector, if enabled: looked up once per request rather than on each event.
   private final @Nullable PeriodicStatsCollector periodicStats;
+  private final boolean sampled;
   private final boolean phaseTimed;
   private final boolean attemptsRecorded;
   // request.createdAt(), cached: phase transitions need it, and `request` is an interface.  0 if not phase timed.
@@ -246,8 +247,11 @@ public class RequestContext extends CoreContext {
       // Mocked cores in tests.
     }
     this.periodicStats = stats;
-    this.phaseTimed = stats != null && stats.perf.phases;
-    this.attemptsRecorded = stats != null && stats.perf.recordOperation;
+    // Sampling: only 1 request in sampleEvery is timed.  The others are only counted (see BaseRequest.succeed).
+    int sampleEvery = stats == null ? 1 : stats.sampleEvery();
+    this.sampled = stats != null && (sampleEvery == 1 || request.id() % sampleEvery == 0);
+    this.phaseTimed = sampled && stats.perf.phases;
+    this.attemptsRecorded = sampled && stats.perf.recordOperation;
     // Set before this context is constructed (BaseRequest).
     this.createdAtNanos = phaseTimed ? request.createdAt() : 0;
   }
@@ -491,6 +495,13 @@ public class RequestContext extends CoreContext {
       case RETRY_WAIT: phaseRetryWaitNanos += nanos; break;
       default: break;
     }
+  }
+
+  // Whether periodic stats time this request (enabled, and picked by PeriodicStatsConfig.sampleEvery).  If not, it's
+  // only counted.
+  @Stability.Internal
+  public boolean sampled() {
+    return sampled;
   }
 
   // Whether this request's phases are timed (periodic stats enabled, with phases).

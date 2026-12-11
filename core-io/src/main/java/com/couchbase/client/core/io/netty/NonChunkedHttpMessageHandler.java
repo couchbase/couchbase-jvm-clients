@@ -237,7 +237,9 @@ public abstract class NonChunkedHttpMessageHandler extends ChannelDuplexHandler 
     try {
       if (msg instanceof FullHttpResponse) {
         try {
-          currentRequest.context().dispatchLatency(System.nanoTime() - dispatchTimingStart);
+          // lean8, as KV: one timestamp, which BaseRequest.succeed reuses as the completion time.
+          long now = System.nanoTime();
+          currentRequest.context().dispatchLatency(now - dispatchTimingStart, now);
           if (currentDispatchSpan != null) {
             currentDispatchSpan.end();
           }

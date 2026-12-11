@@ -68,6 +68,7 @@ public class PeriodicStatsConfig {
     public static final Mode DEFAULT_MODE = Mode.LOG;
     public static final Duration DEFAULT_INTERVAL = Duration.ofMinutes(5);
     public static final int DEFAULT_SUB_WINDOWS = 5;
+    public static final int DEFAULT_SAMPLE_EVERY = 1;
 
     public static final Integer DEFAULT_BREAKDOWN_ON_OPERATION_ERRORS = 1;
     public static final Integer DEFAULT_BREAKDOWN_ON_OPERATION_TIMEOUTS = 10;
@@ -83,6 +84,7 @@ public class PeriodicStatsConfig {
   private final Mode mode;
   private final Duration interval;
   private final int subWindows;
+  private final int sampleEvery;
 
   private final @Nullable Integer breakdownOnOperationErrors;
   private final @Nullable Integer breakdownOnOperationTimeouts;
@@ -96,6 +98,7 @@ public class PeriodicStatsConfig {
     this.mode = builder.mode;
     this.interval = builder.interval;
     this.subWindows = builder.subWindows;
+    this.sampleEvery = builder.sampleEvery;
     this.breakdownOnOperationErrors = builder.breakdownOnOperationErrors;
     this.breakdownOnOperationTimeouts = builder.breakdownOnOperationTimeouts;
     this.breakdownOnUnexpectedDisconnects = builder.breakdownOnUnexpectedDisconnects;
@@ -118,6 +121,14 @@ public class PeriodicStatsConfig {
    */
   public int subWindows() {
     return subWindows;
+  }
+
+  /**
+   * Per-request timings (latency percentiles, maxima and the request phase breakdown) are taken for 1 request in
+   * this many.  1 means every request.  Counts (operations, errors, retries, connections) are always exact.
+   */
+  public int sampleEvery() {
+    return sampleEvery;
   }
 
   @Stability.Internal
@@ -158,6 +169,7 @@ public class PeriodicStatsConfig {
     export.put("mode", mode.name());
     export.put("intervalMs", interval.toMillis());
     export.put("subWindows", subWindows);
+    export.put("sampleEvery", sampleEvery);
     export.put("breakdownOnOperationErrors", breakdownOnOperationErrors);
     export.put("breakdownOnOperationTimeouts", breakdownOnOperationTimeouts);
     export.put("breakdownOnUnexpectedDisconnects", breakdownOnUnexpectedDisconnects);
@@ -176,6 +188,7 @@ public class PeriodicStatsConfig {
     private Mode mode = Defaults.DEFAULT_MODE;
     private Duration interval = Defaults.DEFAULT_INTERVAL;
     private int subWindows = Defaults.DEFAULT_SUB_WINDOWS;
+    private int sampleEvery = Defaults.DEFAULT_SAMPLE_EVERY;
 
     private @Nullable Integer breakdownOnOperationErrors = Defaults.DEFAULT_BREAKDOWN_ON_OPERATION_ERRORS;
     private @Nullable Integer breakdownOnOperationTimeouts = Defaults.DEFAULT_BREAKDOWN_ON_OPERATION_TIMEOUTS;
@@ -212,6 +225,20 @@ public class PeriodicStatsConfig {
         throw InvalidArgumentException.fromMessage("Periodic stats subWindows must not be negative, but was " + subWindows);
       }
       this.subWindows = subWindows;
+      return this;
+    }
+
+    /**
+     * Time 1 request in this many: latency percentiles, maxima (shown as {@code samp_max}) and the request phase
+     * breakdown then come from that sample.  Counts stay exact.  1 (the default) times every request.
+     * <p>
+     * Timing a request costs a little on the thread completing it, often an IO event loop; sampling cuts that cost.
+     */
+    public Builder sampleEvery(final int sampleEvery) {
+      if (sampleEvery < 1) {
+        throw InvalidArgumentException.fromMessage("Periodic stats sampleEvery must be at least 1, but was " + sampleEvery);
+      }
+      this.sampleEvery = sampleEvery;
       return this;
     }
 

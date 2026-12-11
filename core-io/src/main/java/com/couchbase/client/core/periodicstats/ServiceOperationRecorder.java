@@ -67,7 +67,15 @@ final class ServiceOperationRecorder {
   // Only touched by harvest().
   private final Map<String, Long> errorsHarvested = new HashMap<>();
 
+  // Sampling, if counts aren't exact: each sampled op stands for this many.  Else 1.
+  private final int opsScale;
+
   ServiceOperationRecorder(boolean recordServerLatency, PerfToggles perf) {
+    this(recordServerLatency, perf, 1);
+  }
+
+  ServiceOperationRecorder(boolean recordServerLatency, PerfToggles perf, int opsScale) {
+    this.opsScale = opsScale;
     this.srvReported = recordServerLatency;
     this.histograms = perf.histograms;
     this.exactMax = perf.exactMax;
@@ -171,6 +179,12 @@ final class ServiceOperationRecorder {
     }
   }
 
+  // Requests that weren't sampled: counted only.  A cumulative per-thread counter, single writer, so no locked ops.
+  void countUnsampled(long attempts) {
+    Shard s = shard.get();
+    Shard.UNSAMPLED.lazySet(s, s.unsampled + attempts);
+  }
+
   // An error the user sees: see PeriodicStatsCollector.recordError.  Not hot: errors only.
   void recordError(String errorName) {
     errors.computeIfAbsent(errorName, k -> new LongAdder()).increment();
@@ -206,7 +220,10 @@ final class ServiceOperationRecorder {
     for (int si = 0; si < flipped.length; si++) {
       Shard s = current.get(si);
       Bucket b = flipped[si];
-      opsDelta += b.ops;
+      opsDelta += b.ops * opsScale;
+      long unsampled = s.unsampled;
+      opsDelta += unsampled - s.unsampledHarvested;
+      s.unsampledHarvested = unsampled;
       if (Flat.ON) {
         b.fclient.drainTo(b.client);
         if (b.server != null) {
@@ -366,8 +383,11 @@ final class ServiceOperationRecorder {
     final WriterReaderPhaser phaser = new WriterReaderPhaser();
     volatile long seq;
     volatile Bucket active;
+    // Requests not sampled, cumulative: see countUnsampled.
+    volatile long unsampled;
     // Only touched by harvest().
     Bucket inactive;
+    long unsampledHarvested;
   }
 
   private static final class Shard extends ShardFields {
@@ -380,11 +400,13 @@ final class ServiceOperationRecorder {
     static final int PHASER = 0, SEQ_ORDERED = 1, SEQ_LOCKED = 2, NONE = 3;
     static final int MODE;
     static {
-      String m = System.getProperty("com.couchbase.perf.lean.writerSync", "seq");
+      String m = System.getProperty("com.couchbase.perf.lean.writerSync", "phaser");
       MODE = "phaser".equals(m) ? PHASER : "seqlocked".equals(m) ? SEQ_LOCKED : "none".equals(m) ? NONE : SEQ_ORDERED;
       System.err.println("PERF VARIANT lean3 padded writerSync=" + new String[]{"phaser", "seq", "seqlocked", "none"}[MODE]);
     }
     static final boolean USES_PHASER = MODE == PHASER;
+    static final java.util.concurrent.atomic.AtomicLongFieldUpdater<ShardFields> UNSAMPLED =
+      java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(ShardFields.class, "unsampled");
     private static final java.util.concurrent.atomic.AtomicLongFieldUpdater<ShardFields> SEQ =
       java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(ShardFields.class, "seq");
 

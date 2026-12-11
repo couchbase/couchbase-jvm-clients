@@ -202,6 +202,11 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
         response.complete(result);
         return;
       }
+      if (!ctx.sampled()) {
+        response.complete(result);
+        periodicStats.countUnsampled(this);
+        return;
+      }
       // lean8: reuse the response arrival time if there is one (KV): the decode then counts as callback time.
       long start = ctx.takeResponseNanos();
       if (start == 0) {
@@ -221,6 +226,11 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
       PeriodicStatsCollector periodicStats = ctx.periodicStats();
       if (periodicStats == null) {
         response.completeExceptionally(error);
+        return;
+      }
+      if (!ctx.sampled()) {
+        response.completeExceptionally(error);
+        periodicStats.countUnsampled(this);
         return;
       }
       long start = System.nanoTime();
@@ -254,6 +264,11 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
       PeriodicStatsCollector periodicStats = context().periodicStats();
       if (periodicStats == null) {
         response.completeExceptionally(translated);
+        return;
+      }
+      if (!context().sampled()) {
+        response.completeExceptionally(translated);
+        periodicStats.countUnsampled(this);
         return;
       }
       long start = System.nanoTime();

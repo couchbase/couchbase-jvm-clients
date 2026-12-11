@@ -59,17 +59,22 @@ public final class PeriodicStatsFormatter {
     List<ServiceType> services = servicesToShow(s);
     String issues = s.breakdownTriggered() ? SEP + "issue detected: " + String.join(", ", s.breakdownReasons()) : "";
     List<String> lines = new ArrayList<>();
+    // Sampled maxima are only the largest of the sample, so are labelled as such.
+    String max = s.sampleEvery() > 1 ? "samp_max" : "max";
+    if (s.sampleEvery() > 1) {
+      issues = " sample=1/" + s.sampleEvery() + issues;
+    }
 
     for (ServiceType type : services) {
       boolean kv = type == ServiceType.KV;
-      String summary = service(type.id(), s.services().get(type), kv, true, zone);
+      String summary = service(type.id(), s.services().get(type), kv, true, zone, max);
       if (lines.isEmpty()) {
         summary += issues;
       }
       // In a breakdown, each service line is followed by a `req` line.
-      addWithSubWindows(lines, summary, req(pad(""), s.services().get(type)), breakdown, s, zone,
-        (sub, sb) -> sb.append(service(type.id(), subService(sub, type), kv, false, zone)),
-        sub -> req(pad(type.id()), subService(sub, type)));
+      addWithSubWindows(lines, summary, req(pad(""), s.services().get(type), max), breakdown, s, zone,
+        (sub, sb) -> sb.append(service(type.id(), subService(sub, type), kv, false, zone, max)),
+        sub -> req(pad(type.id()), subService(sub, type), max));
     }
 
     String net = net(s.net());
@@ -136,16 +141,16 @@ public final class PeriodicStatsFormatter {
   }
 
   // E.g. `req max ms sdk=0.4 conn=0 io_wait=15000 ... srv=- retry=0 user=2000`.  Null if there's no data.
-  private static @Nullable String req(String prefix, @Nullable ServiceStats svc) {
+  private static @Nullable String req(String prefix, @Nullable ServiceStats svc, String maxLabel) {
     if (svc == null || svc.reqMax().isEmpty()) {
       return null;
     }
-    StringBuilder sb = new StringBuilder(prefix).append("req max ms");
+    StringBuilder sb = new StringBuilder(prefix).append("req ").append(maxLabel).append(" ms");
     svc.reqMax().forEach((phase, max) -> sb.append(' ').append(phase).append('=').append(max == null ? "-" : ms(max)));
     return sb.toString();
   }
 
-  private static String service(String label, ServiceStats svc, boolean showServer, boolean detailed, ZoneId zone) {
+  private static String service(String label, ServiceStats svc, boolean showServer, boolean detailed, ZoneId zone, String max) {
     StringBuilder sb = new StringBuilder(pad(label));
     sb.append("n=").append(count(svc.ops()));
     sb.append(" err=").append(withBreakdown(svc.errorCount(), svc.errors()));
@@ -156,12 +161,12 @@ public final class PeriodicStatsFormatter {
       sb.append(" srv/app ms");
       sb.append(" p50=").append(s == null ? "-" : ms(s.p50())).append('/').append(c == null ? "-" : ms(c.p50()));
       sb.append(" p99=").append(s == null ? "-" : ms(s.p99())).append('/').append(c == null ? "-" : ms(c.p99()));
-      sb.append(" max=").append(s == null ? "-" : ms(s.max())).append('/').append(c == null ? "-" : ms(c.max()));
+      sb.append(' ').append(max).append('=').append(s == null ? "-" : ms(s.max())).append('/').append(c == null ? "-" : ms(c.max()));
     } else {
       sb.append(" ms");
       sb.append(" p50=").append(c == null ? "-" : ms(c.p50()));
       sb.append(" p99=").append(c == null ? "-" : ms(c.p99()));
-      sb.append(" max=").append(c == null ? "-" : ms(c.max()));
+      sb.append(' ').append(max).append('=').append(c == null ? "-" : ms(c.max()));
     }
     if (detailed && c != null) {
       sb.append(at(c.maxAt(), zone));
