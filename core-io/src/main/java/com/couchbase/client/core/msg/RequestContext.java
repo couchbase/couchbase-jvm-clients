@@ -39,9 +39,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicLongFieldUpdater;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.couchbase.client.core.logging.RedactableArgument.redactMeta;
@@ -170,7 +168,8 @@ public class RequestContext extends CoreContext {
         // RETRY_WAIT for resends that skip the Core (KV collection ID lookup).
         case CONN: return SDK.bit();
         case IO_WAIT: return SDK.bit() | CONN.bit() | RETRY_WAIT.bit();
-        case COMPRESS: return SDK.bit();
+        // lean8: IO_WAIT too, as the handler's write no longer stamps SDK before encoding.
+        case COMPRESS: return SDK.bit() | IO_WAIT.bit();
         // SDK as normal.  IO_WAIT/RETRY_WAIT in case a write skips the stamps before it.  COMPRESS if it threw.
         case OUTBOUND: return SDK.bit() | IO_WAIT.bit() | COMPRESS.bit() | RETRY_WAIT.bit();
         case NETWORK: return OUTBOUND.bit();
@@ -185,41 +184,43 @@ public class RequestContext extends CoreContext {
   private static final int PHASE_SHIFT = 60;
   private static final long PHASE_OFFSET_MASK = (1L << PHASE_SHIFT) - 1;
 
-  private static final AtomicLongFieldUpdater<RequestContext> PHASE_UPDATER =
-    AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phase");
-  private static final AtomicLongFieldUpdater<RequestContext> PHASE_SDK_NANOS_UPDATER =
-    AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phaseSdkNanos");
-  private static final AtomicLongFieldUpdater<RequestContext> PHASE_CONN_NANOS_UPDATER =
-    AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phaseConnNanos");
-  private static final AtomicLongFieldUpdater<RequestContext> PHASE_IO_WAIT_NANOS_UPDATER =
-    AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phaseIoWaitNanos");
-  private static final AtomicLongFieldUpdater<RequestContext> PHASE_COMPRESS_NANOS_UPDATER =
-    AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phaseCompressNanos");
-  private static final AtomicLongFieldUpdater<RequestContext> PHASE_OUTBOUND_NANOS_UPDATER =
-    AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phaseOutboundNanos");
-  private static final AtomicLongFieldUpdater<RequestContext> PHASE_NETWORK_NANOS_UPDATER =
-    AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phaseNetworkNanos");
-  private static final AtomicLongFieldUpdater<RequestContext> PHASE_RETRY_WAIT_NANOS_UPDATER =
-    AtomicLongFieldUpdater.newUpdater(RequestContext.class, "phaseRetryWaitNanos");
+  // LEAN: plain fields.  After the request is sent into the Core, its phase transitions are causally ordered (through
+  // the IO thread's task queue, and the response), so are effectively single-writer.  The exceptions (e.g. a timeout
+  // racing a response) can at worst misattribute a little time, which periodic stats accept.
+  static {
+    System.err.println("PERF VARIANT lean+outbound lean7 createdAt cached; lean8 reuse timestamps");
+  }
 
-  private volatile long phase;
-  private volatile long phaseSdkNanos;
-  private volatile long phaseConnNanos;
-  private volatile long phaseIoWaitNanos;
-  private volatile long phaseCompressNanos;
-  private volatile long phaseOutboundNanos;
-  private volatile long phaseNetworkNanos;
-  private volatile long phaseRetryWaitNanos;
+  private long phase;
+  private long phaseSdkNanos;
+  private long phaseConnNanos;
+  private long phaseIoWaitNanos;
+  private long phaseCompressNanos;
+  private long phaseOutboundNanos;
+  private long phaseNetworkNanos;
+  private long phaseRetryWaitNanos;
 
   // Periodic stats: the attempt (one send to the server) in flight, if any.  Opened when the handler writes the
   // request, stamped with its latency when the response arrives, and closed (counted) by a retry or by the request
   // completing.  The CAS on `attemptOpen` makes sure each attempt is counted once.
-  private static final AtomicIntegerFieldUpdater<RequestContext> ATTEMPT_OPEN_UPDATER =
-    AtomicIntegerFieldUpdater.newUpdater(RequestContext.class, "attemptOpen");
-  private volatile int attemptOpen;
-  private volatile long attemptStartNanos;
+  private boolean attemptOpen;
+  private long attemptStartNanos;
   // 0 until the response arrives.
-  private volatile long attemptLatencyNanos;
+  private long attemptLatencyNanos;
+  // Set by requestCompleted(), for PeriodicStatsCollector.recordCompletion: the final attempt's latency (< 0 if none),
+  // and its server duration (0 if none).
+  private long completedAttemptNanos = -1;
+  private long completedAttemptServerMicros;
+
+  // The collector, if enabled: looked up once per request rather than on each event.
+  private final @Nullable PeriodicStatsCollector periodicStats;
+  private final boolean sampled;
+  private final boolean phaseTimed;
+  private final boolean attemptsRecorded;
+  // request.createdAt(), cached: phase transitions need it, and `request` is an interface.  0 if not phase timed.
+  private final long createdAtNanos;
+  // lean8: when the response arrived (dispatchLatency), if the caller had it, else 0.  Taken by takeResponseNanos.
+  private long responseNanos;
 
   @Stability.Internal
   public RequestContext(CoreContext ctx, final Request<? extends Response> request) {
@@ -237,6 +238,22 @@ public class RequestContext extends CoreContext {
     super(core, contextId, environment, authenticator);
     this.request = requireNonNull(request);
     this.retryAttempts = new AtomicInteger(0);
+    PeriodicStatsCollector stats = null;
+    try {
+      if (core != null && core.coreResources() != null && core.coreResources().periodicStats().enabled()) {
+        stats = core.coreResources().periodicStats();
+      }
+    } catch (RuntimeException e) {
+      // Mocked cores in tests.
+    }
+    this.periodicStats = stats;
+    // Sampling: only 1 request in sampleEvery is timed.  The others are only counted (see BaseRequest.succeed).
+    int sampleEvery = stats == null ? 1 : stats.sampleEvery();
+    this.sampled = stats != null && (sampleEvery == 1 || request.id() % sampleEvery == 0);
+    this.phaseTimed = sampled && stats.perf.phases;
+    this.attemptsRecorded = sampled && stats.perf.recordOperation;
+    // Set before this context is constructed (BaseRequest).
+    this.createdAtNanos = phaseTimed ? request.createdAt() : 0;
   }
 
   /**
@@ -256,11 +273,19 @@ public class RequestContext extends CoreContext {
    */
   @Stability.Internal
   public RequestContext dispatchLatency(long dispatchLatency) {
+    return dispatchLatency(dispatchLatency, 0);
+  }
+
+  // nowNanos: System.nanoTime() when the response arrived, if the caller has it, else 0.
+  @Stability.Internal
+  public RequestContext dispatchLatency(long dispatchLatency, long nowNanos) {
     this.dispatchLatency = dispatchLatency;
     this.totalDispatchLatency.addAndGet(dispatchLatency);
     // Not from RETRY_WAIT: a late response must not end a retry wait.
-    enterPhase(Phase.SDK, Phase.OUTBOUND.bit() | Phase.NETWORK.bit());
-    if (attemptOpen != 0) {
+    enterPhase(Phase.SDK, Phase.OUTBOUND.bit() | Phase.NETWORK.bit(), nowNanos);
+    // lean8: BaseRequest.succeed reuses it as the completion time.
+    responseNanos = nowNanos;
+    if (attemptOpen) {
       attemptLatencyNanos = dispatchLatency;
     }
 
@@ -412,12 +437,12 @@ public class RequestContext extends CoreContext {
   // apiStartNanos: from PeriodicStatsCollector.apiStartNanos(); 0 means not timed.
   @Stability.Internal
   public RequestContext phaseBeforeCreated(long apiStartNanos) {
-    if (apiStartNanos == 0 || !phaseTimingsEnabled()) {
+    if (apiStartNanos == 0 || !phaseTimed) {
       return this;
     }
-    long nanos = request.createdAt() - apiStartNanos - encodeLatency;
+    long nanos = createdAtNanos - apiStartNanos - encodeLatency;
     if (nanos > 0) {
-      PHASE_SDK_NANOS_UPDATER.addAndGet(this, nanos);
+      phaseSdkNanos += nanos;
     }
     return this;
   }
@@ -434,106 +459,148 @@ public class RequestContext extends CoreContext {
   // -> DONE: the request completes.
   @Stability.Internal
   public void enterPhase(Phase to) {
-    enterPhase(to, to.fromMask());
+    enterPhase(to, to.fromMask(), 0);
   }
 
-  private void enterPhase(Phase to, int fromMask) {
-    long current = phase;
-    if ((fromMask & (1 << (int) (current >>> PHASE_SHIFT))) == 0 || !phaseTimingsEnabled()) {
+  // nowNanos: System.nanoTime(), if the caller already has it, else 0.
+  @Stability.Internal
+  public void enterPhase(Phase to, long nowNanos) {
+    enterPhase(to, to.fromMask(), nowNanos);
+  }
+
+  private void enterPhase(Phase to, int fromMask, long nowNanos) {
+    if (!phaseTimed) {
       return;
     }
-    long offset = Math.max(0, System.nanoTime() - request.createdAt());
-    long next = ((long) to.ordinal() << PHASE_SHIFT) | (offset & PHASE_OFFSET_MASK);
-    while (!PHASE_UPDATER.compareAndSet(this, current, next)) {
-      current = phase;
-      if ((fromMask & (1 << (int) (current >>> PHASE_SHIFT))) == 0) {
-        return;
-      }
+    long current = phase;
+    if ((fromMask & (1 << (int) (current >>> PHASE_SHIFT))) == 0) {
+      return;
     }
+    long offset = Math.max(0, (nowNanos != 0 ? nowNanos : System.nanoTime()) - createdAtNanos);
+    phase = ((long) to.ordinal() << PHASE_SHIFT) | (offset & PHASE_OFFSET_MASK);
     long elapsed = offset - (current & PHASE_OFFSET_MASK);
     if (elapsed > 0) {
-      phaseNanosUpdater(Phase.VALUES[(int) (current >>> PHASE_SHIFT)]).addAndGet(this, elapsed);
+      addPhaseNanos(Phase.VALUES[(int) (current >>> PHASE_SHIFT)], elapsed);
     }
   }
 
-  private boolean phaseTimingsEnabled() {
-    Core core = core();
-    if (core == null) {
-      return false;
-    }
-    PeriodicStatsCollector periodicStats = core.coreResources().periodicStats();
-    return periodicStats.enabled() && periodicStats.perf.phases;
-  }
-
-  private static AtomicLongFieldUpdater<RequestContext> phaseNanosUpdater(Phase phase) {
+  private void addPhaseNanos(Phase phase, long nanos) {
     switch (phase) {
-      case SDK: return PHASE_SDK_NANOS_UPDATER;
-      case CONN: return PHASE_CONN_NANOS_UPDATER;
-      case IO_WAIT: return PHASE_IO_WAIT_NANOS_UPDATER;
-      case COMPRESS: return PHASE_COMPRESS_NANOS_UPDATER;
-      case OUTBOUND: return PHASE_OUTBOUND_NANOS_UPDATER;
-      case NETWORK: return PHASE_NETWORK_NANOS_UPDATER;
-      case RETRY_WAIT: return PHASE_RETRY_WAIT_NANOS_UPDATER;
-      default: throw new IllegalArgumentException("Unexpected phase " + phase);
+      case SDK: phaseSdkNanos += nanos; break;
+      case CONN: phaseConnNanos += nanos; break;
+      case IO_WAIT: phaseIoWaitNanos += nanos; break;
+      case COMPRESS: phaseCompressNanos += nanos; break;
+      case OUTBOUND: phaseOutboundNanos += nanos; break;
+      case NETWORK: phaseNetworkNanos += nanos; break;
+      case RETRY_WAIT: phaseRetryWaitNanos += nanos; break;
+      default: break;
     }
+  }
+
+  // Whether periodic stats time this request (enabled, and picked by PeriodicStatsConfig.sampleEvery).  If not, it's
+  // only counted.
+  @Stability.Internal
+  public boolean sampled() {
+    return sampled;
+  }
+
+  // Whether this request's phases are timed (periodic stats enabled, with phases).
+  @Stability.Internal
+  public boolean phaseTimed() {
+    return phaseTimed;
   }
 
   // Phase totals.  Final once the request has completed.
   @Stability.Internal
   public long phaseNanos(Phase phase) {
-    return phaseNanosUpdater(phase).get(this);
+    switch (phase) {
+      case SDK: return phaseSdkNanos;
+      case CONN: return phaseConnNanos;
+      case IO_WAIT: return phaseIoWaitNanos;
+      case COMPRESS: return phaseCompressNanos;
+      case OUTBOUND: return phaseOutboundNanos;
+      case NETWORK: return phaseNetworkNanos;
+      case RETRY_WAIT: return phaseRetryWaitNanos;
+      default: throw new IllegalArgumentException("Unexpected phase " + phase);
+    }
   }
 
   // The handler is about to write the request (after encoding).  startNanos: System.nanoTime().
   @Stability.Internal
   public void writeStarted(long startNanos) {
-    enterPhase(Phase.OUTBOUND);
+    enterPhase(Phase.OUTBOUND, startNanos);
     attemptStarted(startNanos);
   }
 
   // As writeStarted, for handlers that don't track phases.
   @Stability.Internal
   public void attemptStarted(long startNanos) {
-    Core core = core();
-    if (core == null) {
-      return;
-    }
-    PeriodicStatsCollector periodicStats = core.coreResources().periodicStats();
-    if (!periodicStats.enabled() || !periodicStats.perf.recordOperation) {
+    if (!attemptsRecorded) {
       return;
     }
     // Normally closed already, by a retry.  Count it if not.
     closeAttempt();
     attemptStartNanos = startNanos;
     attemptLatencyNanos = 0;
-    attemptOpen = 1;
+    attemptOpen = true;
   }
 
-  // The request has completed (BaseRequest succeed/fail/cancel): count the final attempt, and the phases (now final).
+  // The request has completed (BaseRequest succeed/fail/cancel), before completing its future.  Closes the final
+  // attempt and the phases; PeriodicStatsCollector.recordCompletion records both, once the future is complete.
+  // nowNanos: System.nanoTime(), or 0.
   @Stability.Internal
-  public void requestCompleted() {
-    closeAttempt();
-    enterPhase(Phase.DONE);
-    Core core = core();
-    if (core != null) {
-      core.coreResources().periodicStats().recordRequestPhases(request);
-    }
+  public void requestCompleted(long nowNanos) {
+    completedAttemptNanos = closeAttemptNanos(nowNanos);
+    enterPhase(Phase.DONE, nowNanos);
   }
 
-  // A retry, or the request completing.  No-op if no attempt is in flight (e.g. it failed before being sent).
-  private void closeAttempt() {
-    if (attemptOpen == 0 || !ATTEMPT_OPEN_UPDATER.compareAndSet(this, 1, 0)) {
-      return;
+  // lean8: the response arrival time, once, else 0.
+  @Stability.Internal
+  public long takeResponseNanos() {
+    long t = responseNanos;
+    responseNanos = 0;
+    return t;
+  }
+
+  // The collector, if periodic stats are enabled.
+  @Stability.Internal
+  public @Nullable PeriodicStatsCollector periodicStats() {
+    return periodicStats;
+  }
+
+  @Stability.Internal
+  public long completedAttemptNanos() {
+    return completedAttemptNanos;
+  }
+
+  @Stability.Internal
+  public long completedAttemptServerMicros() {
+    return completedAttemptServerMicros;
+  }
+
+  // Closes the attempt in flight: its latency, or < 0 if none (e.g. it failed before being sent).  Sets
+  // completedAttemptServerMicros.
+  private long closeAttemptNanos(long nowNanos) {
+    if (!attemptOpen) {
+      return -1;
     }
+    attemptOpen = false;
     long latency = attemptLatencyNanos;
-    long serverMicros = 0;
     if (latency == 0) {
       // No response: e.g. it timed out, or the write failed.
-      latency = System.nanoTime() - attemptStartNanos;
-    } else {
-      serverMicros = serverLatency;
+      completedAttemptServerMicros = 0;
+      return (nowNanos != 0 ? nowNanos : System.nanoTime()) - attemptStartNanos;
     }
-    core().coreResources().periodicStats().recordAttempt(request, latency, serverMicros);
+    completedAttemptServerMicros = serverLatency;
+    return latency;
+  }
+
+  // A retry: counts the attempt now.
+  private void closeAttempt() {
+    long latency = closeAttemptNanos(0);
+    if (latency >= 0 && periodicStats != null) {
+      periodicStats.recordAttempt(request, latency, completedAttemptServerMicros);
+    }
   }
 
   @Stability.Internal

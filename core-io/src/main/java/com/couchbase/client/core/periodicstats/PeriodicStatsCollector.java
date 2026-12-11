@@ -74,6 +74,7 @@ public class PeriodicStatsCollector {
   private final boolean enabled;
   // THROWAWAY: perf regression hunt.
   public final PerfToggles perf;
+  private final int sampleEvery;
 
   // Indexed by ServiceType ordinal.  Created on a service's first operation, so unused services cost nothing.
   private final AtomicReferenceArray<@Nullable ServiceOperationRecorder> operations = new AtomicReferenceArray<>(SERVICE_TYPES.length);
@@ -85,7 +86,49 @@ public class PeriodicStatsCollector {
 
   // Requests sent into this Core and not yet completed, including retries waiting on a backoff.  Counts requests, not
   // user operations: SDK-internal requests (e.g. config fetches) and sub-requests (e.g. each replica read) are included.
-  private final LongAdder inflight = new LongAdder();
+  // Per thread: requests started by (`started`) and completed on (`ended`) each thread, each written only by its own
+  // thread with ordered (unfenced) stores.  In flight = sum(started) - sum(ended).  Callers start requests and IO
+  // threads usually end them, so a shared counter would bounce its cache line between them on every request.
+  private final java.util.List<InflightShard> inflightShards = new java.util.concurrent.CopyOnWriteArrayList<>();
+  // lean9: JDK ThreadLocal, not Netty's FastThreadLocal: caller threads aren't FastThreadLocalThreads, and their
+  // slow-path lookups made Netty's own hot FastThreadLocal users (Recycler.get) compile too big to inline.
+  private final ThreadLocal<InflightShard> inflightShard = ThreadLocal.withInitial(() -> {
+    InflightShard s = new InflightShard();
+    inflightShards.add(s);
+    return s;
+  });
+
+  // THROWAWAY lean3: padded onto its own cache lines (see ServiceOperationRecorder.Pad0).
+  abstract static class InflightPad0 {
+    int p;
+    long p00, p01, p02, p03, p04, p05, p06, p07, p08, p09, p10, p11, p12, p13, p14, p15;
+  }
+
+  abstract static class InflightFields extends InflightPad0 {
+    volatile long started;
+    volatile long ended;
+  }
+
+  private static final class InflightShard extends InflightFields {
+    private static final java.util.concurrent.atomic.AtomicLongFieldUpdater<InflightFields> STARTED =
+      java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(InflightFields.class, "started");
+    private static final java.util.concurrent.atomic.AtomicLongFieldUpdater<InflightFields> ENDED =
+      java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(InflightFields.class, "ended");
+    long q00, q01, q02, q03, q04, q05, q06, q07, q08, q09, q10, q11, q12, q13, q14, q15;
+  }
+
+  private long inflightNow() {
+    // Ended first: anything counted as ended was started earlier, so is in a `started` read after it.  Never negative.
+    long ended = 0;
+    for (InflightShard s : inflightShards) {
+      ended += s.ended;
+    }
+    long started = 0;
+    for (InflightShard s : inflightShards) {
+      started += s.started;
+    }
+    return Math.max(0, started - ended);
+  }
 
   // Requests of this Core waiting on a retry backoff in the Timer.  Not Timer.outstandingForRetry, which is shared
   // across Cores and also counts other Timer tasks (e.g. the HTTP pools' idle checks, always scheduled).
@@ -119,7 +162,11 @@ public class PeriodicStatsCollector {
     this.eventBus = requireNonNull(eventBus);
     this.scheduler = requireNonNull(scheduler);
     this.enabled = config.mode() != PeriodicStatsConfig.Mode.DISABLED;
+    this.sampleEvery = config.sampleEvery();
     this.perf = PerfToggles.fromSystemProperties();
+    if (enabled && sampleEvery > 1) {
+      logger.info("Periodic stats: timing 1 request in {} (exact counts: {})", sampleEvery, SAMP_EXACT_COUNT);
+    }
     if (enabled && !perf.allOn()) {
       logger.info("Periodic stats perf toggles: {}", perf);
     }
@@ -130,6 +177,7 @@ public class PeriodicStatsCollector {
     this.eventBus = null;
     this.scheduler = null;
     this.enabled = false;
+    this.sampleEvery = 1;
     this.perf = PerfToggles.fromSystemProperties();
   }
 
@@ -139,6 +187,28 @@ public class PeriodicStatsCollector {
 
   public boolean enabled() {
     return enabled;
+  }
+
+  // See PeriodicStatsConfig.sampleEvery.
+  public int sampleEvery() {
+    return sampleEvery;
+  }
+
+  // THROWAWAY: com.couchbase.perf.samp.exactCount=true|false (default true).  Whether requests that aren't sampled are
+  // still counted (a per-thread counter, on the completing thread).  If false, n is the sampled count times sampleEvery.
+  static final boolean SAMP_EXACT_COUNT = !"false".equals(System.getProperty("com.couchbase.perf.samp.exactCount", "true"));
+
+  // Hot path: once per request that wasn't sampled (see RequestContext.sampled), when it completes.  Counts its attempts
+  // (approximated as 1 + its retries), so n stays exact.
+  public void countUnsampled(Request<?> request) {
+    if (!SAMP_EXACT_COUNT || request.housekeeping()) {
+      return;
+    }
+    ServiceType type = request.serviceTypeOrNull();
+    if (type == null) {
+      return;
+    }
+    operationRecorder(type).countUnsampled(1 + request.context().retryAttempts());
   }
 
   // Hot path: at the top of core-layer API methods, for RequestContext.phaseBeforeCreated.  0 if not timing.
@@ -187,19 +257,134 @@ public class PeriodicStatsCollector {
     }
   }
 
-  // Once per request, when it completes (BaseRequest succeed/fail/cancel), so its phases are final.
-  public void recordRequestPhases(Request<?> request) {
-    if (!enabled || !perf.phases || request.housekeeping()) {
+  // Once per request, when it completes (BaseRequest succeed/fail/cancel), after completing its future: its final
+  // attempt (see RequestContext.requestCompleted), its phases (now final), and how long completing the future took
+  // (callbackNanos, < 0 if not timed).  Hot path, usually on an IO thread: one critical section.
+  public void recordCompletion(Request<?> request, long callbackNanos) {
+    if (!enabled || request.housekeeping()) {
       return;
     }
+    if (DEFER && ring.get().offer(request, callbackNanos)) {
+      return;
+    }
+    recordCompletionNow(request, callbackNanos);
+  }
+
+  // THROWAWAY lean6: com.couchbase.perf.lean.defer=true|false (default true).  Moves recordCompletion's work (final
+  // attempt, phases, callback time: histograms and maxes) off the completing thread, usually a KV event loop: that
+  // thread only pushes the request onto its own single-producer ring.  A drain thread records them every millisecond.
+  // A full ring (the drainer stalled) falls back to recording inline.  A request completing just before a harvest may
+  // land in the next window, as already accepted.
+  static final boolean DEFER = !"false".equals(System.getProperty("com.couchbase.perf.lean.defer", "true"));
+  static {
+    System.err.println("PERF VARIANT lean6 defer=" + DEFER + "; lean9 JDK ThreadLocal");
+  }
+  private static final long DRAIN_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
+
+  private final java.util.List<CompletionRing> rings = new java.util.concurrent.CopyOnWriteArrayList<>();
+  private final ThreadLocal<CompletionRing> ring = ThreadLocal.withInitial(() -> {
+    CompletionRing r = new CompletionRing();
+    rings.add(r);
+    return r;
+  });
+  private volatile boolean draining;
+  private @Nullable Thread drainer;
+
+  // One consumer at a time: the drain thread, or stop() once it has exited.
+  private void drainAll() {
+    for (CompletionRing r : rings) {
+      r.drain(this);
+    }
+  }
+
+  private void drainLoop() {
+    while (draining) {
+      try {
+        drainAll();
+      } catch (Throwable t) {
+        logger.debug("Periodic stats drain failed", t);
+      }
+      java.util.concurrent.locks.LockSupport.parkNanos(DRAIN_NANOS);
+    }
+  }
+
+  abstract static class RingPad0 {
+    int p;
+    long p00, p01, p02, p03, p04, p05, p06, p07, p08, p09, p10, p11, p12, p13, p14, p15;
+  }
+
+  // Written by the producer only.
+  abstract static class RingProducer extends RingPad0 {
+    volatile long head;
+    long tailCache;
+  }
+
+  abstract static class RingPad1 extends RingProducer {
+    long q00, q01, q02, q03, q04, q05, q06, q07, q08, q09, q10, q11, q12, q13, q14, q15;
+  }
+
+  // Written by the consumer only.
+  abstract static class RingConsumer extends RingPad1 {
+    volatile long tail;
+  }
+
+  // Single producer (the thread owning it), single consumer (see drainAll).
+  static final class CompletionRing extends RingConsumer {
+    static final int SIZE = 8192;
+    static final int MASK = SIZE - 1;
+    private static final java.util.concurrent.atomic.AtomicLongFieldUpdater<RingProducer> HEAD =
+      java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(RingProducer.class, "head");
+    private static final java.util.concurrent.atomic.AtomicLongFieldUpdater<RingConsumer> TAIL =
+      java.util.concurrent.atomic.AtomicLongFieldUpdater.newUpdater(RingConsumer.class, "tail");
+    long r00, r01, r02, r03, r04, r05, r06, r07, r08, r09, r10, r11, r12, r13, r14, r15;
+    final Request<?>[] requests = new Request<?>[SIZE];
+    final long[] callbacks = new long[SIZE];
+
+    boolean offer(Request<?> request, long callbackNanos) {
+      long h = head;
+      if (h - tailCache >= SIZE) {
+        tailCache = tail;
+        if (h - tailCache >= SIZE) {
+          return false;
+        }
+      }
+      int i = (int) h & MASK;
+      requests[i] = request;
+      callbacks[i] = callbackNanos;
+      // Publishes the request, and everything written to it before, to the consumer.
+      HEAD.lazySet(this, h + 1);
+      return true;
+    }
+
+    void drain(PeriodicStatsCollector collector) {
+      long t = tail;
+      long h = head;
+      for (; t < h; t++) {
+        int i = (int) t & MASK;
+        Request<?> r = requests[i];
+        long cb = callbacks[i];
+        requests[i] = null;
+        collector.recordCompletionNow(r, cb);
+      }
+      TAIL.lazySet(this, t);
+    }
+  }
+
+  private void recordCompletionNow(Request<?> request, long callbackNanos) {
     ServiceType type = request.serviceTypeOrNull();
     if (type == null) {
-      return;
+      return; // Virtual service (transactions): not shown.
     }
     try {
-      operationRecorder(type).recordPhases(request.context());
+      com.couchbase.client.core.msg.RequestContext ctx = request.context();
+      long attemptNanos = ctx.completedAttemptNanos();
+      operationRecorder(type).recordCompletion(
+        attemptNanos < 0 ? -1 : TimeUnit.NANOSECONDS.toMicros(attemptNanos),
+        ctx.completedAttemptServerMicros(),
+        perf.phases && ctx.phaseTimed() ? ctx : null,
+        callbackNanos < 0 ? -1 : TimeUnit.NANOSECONDS.toMicros(callbackNanos));
     } catch (RuntimeException e) {
-      logger.debug("Failed to record request phases for periodic stats", e);
+      logger.debug("Failed to record request completion for periodic stats", e);
     }
   }
 
@@ -209,28 +394,13 @@ public class PeriodicStatsCollector {
     return type == ServiceType.KV && info.controlFlow ? null : info.name;
   }
 
-  // From BaseRequest, after completing its future.  Hot path.
-  public void recordCallback(Request<?> request, long nanos) {
-    if (!enabled || request.housekeeping()) {
-      return;
-    }
-    ServiceType type = request.serviceTypeOrNull();
-    if (type == null) {
-      return; // Virtual service (transactions): not shown.
-    }
-    try {
-      operationRecorder(type).recordCallback(TimeUnit.NANOSECONDS.toMicros(nanos));
-    } catch (RuntimeException e) {
-      logger.debug("Failed to record callback time for periodic stats", e);
-    }
-  }
-
   private ServiceOperationRecorder operationRecorder(ServiceType type) {
     int index = type.ordinal();
     ServiceOperationRecorder recorder = operations.get(index);
     if (recorder == null) {
       // Only KV reports server durations.
-      operations.compareAndSet(index, null, new ServiceOperationRecorder(type == ServiceType.KV, perf));
+      operations.compareAndSet(index, null,
+        new ServiceOperationRecorder(type == ServiceType.KV, perf, SAMP_EXACT_COUNT ? 1 : sampleEvery));
       recorder = operations.get(index);
     }
     return requireNonNull(recorder);
@@ -246,11 +416,13 @@ public class PeriodicStatsCollector {
 
   // From BaseRequest.  Paired: each request that starts ends exactly once.  Hot path.
   public void inflightStarted() {
-    inflight.increment();
+    InflightShard s = inflightShard.get();
+    InflightShard.STARTED.lazySet(s, s.started + 1);
   }
 
   public void inflightEnded() {
-    inflight.decrement();
+    InflightShard s = inflightShard.get();
+    InflightShard.ENDED.lazySet(s, s.ended + 1);
   }
 
   // From Timer.  Paired: each retry scheduled ends exactly once, when its task fires or if scheduling fails.
@@ -344,6 +516,14 @@ public class PeriodicStatsCollector {
       logger.warn("Failed to start periodic stats collection; periodic stats will not be available", e);
     }
 
+    if (DEFER) {
+      draining = true;
+      Thread t = new Thread(this::drainLoop, "cb-periodic-stats-drain");
+      t.setDaemon(true);
+      drainer = t;
+      t.start();
+    }
+
     if (perf.sampler) {
       try {
         sampleTask = requireNonNull(scheduler).schedulePeriodically(this::sample, SAMPLE_MILLIS, SAMPLE_MILLIS, TimeUnit.MILLISECONDS);
@@ -364,6 +544,18 @@ public class PeriodicStatsCollector {
     }
     if (sampleTask != null) {
       sampleTask.dispose();
+    }
+    Thread d = drainer;
+    if (d != null) {
+      draining = false;
+      try {
+        d.join(1000);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      if (!d.isAlive()) {
+        drainAll();
+      }
     }
     try {
       Instant now = Instant.now();
@@ -407,8 +599,7 @@ public class PeriodicStatsCollector {
       sys.sample();
     }
     sampleWriteBuf();
-    // LongAdder.sum() isn't atomic, so may be briefly off under concurrent updates; fine for a peak.
-    inflightMax = Math.max(inflightMax, inflight.sum());
+    inflightMax = Math.max(inflightMax, inflightNow());
     retryWaitMax = Math.max(retryWaitMax, retryWait.sum());
   }
 
@@ -497,14 +688,14 @@ public class PeriodicStatsCollector {
       List<PeriodicStatsSnapshot> subSnapshots = new ArrayList<>();
       if (config.breakdownEnabled() && subWindows.size() > 1) {
         for (Window w : subWindows) {
-          subSnapshots.add(w.toSnapshot(Collections.emptyList(), Collections.emptyList()));
+          subSnapshots.add(w.toSnapshot(Collections.emptyList(), Collections.emptyList(), sampleEvery));
         }
       }
       Window merged = Window.merge(subWindows);
-      PeriodicStatsSnapshot snapshot = merged.toSnapshot(Collections.emptyList(), subSnapshots);
+      PeriodicStatsSnapshot snapshot = merged.toSnapshot(Collections.emptyList(), subSnapshots, sampleEvery);
       List<String> breakdownReasons = BreakdownTriggers.evaluate(config, snapshot);
       if (!breakdownReasons.isEmpty()) {
-        snapshot = merged.toSnapshot(breakdownReasons, subSnapshots);
+        snapshot = merged.toSnapshot(breakdownReasons, subSnapshots, sampleEvery);
       }
       PeriodicStatsResult result = new PeriodicStatsResult(snapshot);
 

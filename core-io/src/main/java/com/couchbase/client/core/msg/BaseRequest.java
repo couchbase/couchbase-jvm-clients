@@ -16,7 +16,6 @@
 
 package com.couchbase.client.core.msg;
 
-import com.couchbase.client.core.Core;
 import com.couchbase.client.core.CoreContext;
 import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.cnc.RequestSpan;
@@ -173,8 +172,8 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
   // idle checks.
   @Stability.Internal
   public void markInflight() {
-    PeriodicStatsCollector periodicStats = ctx.core().coreResources().periodicStats();
-    if (!periodicStats.enabled() || !periodicStats.perf.inflight || !INFLIGHT_UPDATER.compareAndSet(this, INFLIGHT_NOT_COUNTED, INFLIGHT_COUNTED)) {
+    PeriodicStatsCollector periodicStats = ctx.periodicStats();
+    if (periodicStats == null || !periodicStats.perf.inflight || inflight != INFLIGHT_NOT_COUNTED || !INFLIGHT_UPDATER.compareAndSet(this, INFLIGHT_NOT_COUNTED, INFLIGHT_COUNTED)) {
       return;
     }
     periodicStats.inflightStarted();
@@ -186,7 +185,10 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
 
   private void releaseInflight() {
     if (inflight == INFLIGHT_COUNTED && INFLIGHT_UPDATER.compareAndSet(this, INFLIGHT_COUNTED, INFLIGHT_RELEASED)) {
-      ctx.core().coreResources().periodicStats().inflightEnded();
+      PeriodicStatsCollector periodicStats = ctx.periodicStats();
+      if (periodicStats != null) {
+        periodicStats.inflightEnded();
+      }
     }
   }
 
@@ -195,11 +197,24 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
     if (STATE_UPDATER.compareAndSet(this, State.INCOMPLETE, State.SUCCEEDED)) {
       cancelTimeoutRegistration();
       releaseInflight();
-      ctx.requestCompleted();
-      PeriodicStatsCollector periodicStats = periodicStatsIfEnabled();
-      long start = periodicStats == null ? 0 : System.nanoTime();
+      PeriodicStatsCollector periodicStats = ctx.periodicStats();
+      if (periodicStats == null) {
+        response.complete(result);
+        return;
+      }
+      if (!ctx.sampled()) {
+        response.complete(result);
+        periodicStats.countUnsampled(this);
+        return;
+      }
+      // lean8: reuse the response arrival time if there is one (KV): the decode then counts as callback time.
+      long start = ctx.takeResponseNanos();
+      if (start == 0) {
+        start = System.nanoTime();
+      }
+      ctx.requestCompleted(start);
       response.complete(result);
-      recordCallback(periodicStats, start);
+      recordCompletion(periodicStats, start);
     }
   }
 
@@ -208,11 +223,20 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
     if (STATE_UPDATER.compareAndSet(this, State.INCOMPLETE, State.FAILED)) {
       cancelTimeoutRegistration();
       releaseInflight();
-      ctx.requestCompleted();
-      PeriodicStatsCollector periodicStats = periodicStatsIfEnabled();
-      long start = periodicStats == null ? 0 : System.nanoTime();
+      PeriodicStatsCollector periodicStats = ctx.periodicStats();
+      if (periodicStats == null) {
+        response.completeExceptionally(error);
+        return;
+      }
+      if (!ctx.sampled()) {
+        response.completeExceptionally(error);
+        periodicStats.countUnsampled(this);
+        return;
+      }
+      long start = System.nanoTime();
+      ctx.requestCompleted(start);
       response.completeExceptionally(error);
-      recordCallback(periodicStats, start);
+      recordCompletion(periodicStats, start);
     }
   }
 
@@ -221,7 +245,6 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
     if (STATE_UPDATER.compareAndSet(this, State.INCOMPLETE, State.CANCELLED)) {
       cancelTimeoutRegistration();
       releaseInflight();
-      ctx.requestCompleted();
 
       cancellationReason = reason;
       final Throwable exception;
@@ -238,28 +261,27 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
       }
       context().core().appTelemetryCollector().increment(this, appTelemetryCounterType);
       Throwable translated = exceptionTranslator.apply(exception);
-      PeriodicStatsCollector periodicStats = periodicStatsIfEnabled();
-      long start = periodicStats == null ? 0 : System.nanoTime();
+      PeriodicStatsCollector periodicStats = context().periodicStats();
+      if (periodicStats == null) {
+        response.completeExceptionally(translated);
+        return;
+      }
+      if (!context().sampled()) {
+        response.completeExceptionally(translated);
+        periodicStats.countUnsampled(this);
+        return;
+      }
+      long start = System.nanoTime();
+      context().requestCompleted(start);
       response.completeExceptionally(translated);
-      recordCallback(periodicStats, start);
+      recordCompletion(periodicStats, start);
     }
-  }
-
-  private @Nullable PeriodicStatsCollector periodicStatsIfEnabled() {
-    Core core = ctx.core();
-    if (core == null) {
-      return null;
-    }
-    PeriodicStatsCollector periodicStats = core.coreResources().periodicStats();
-    return periodicStats.enabled() && periodicStats.perf.callbackTiming ? periodicStats : null;
   }
 
   // Completing the response runs the callbacks attached to it, on this thread: the SDK's (e.g. logicallyComplete) and,
   // unless it hops threads, the application's.  Timing it shows application code holding up SDK threads.
-  private void recordCallback(@Nullable PeriodicStatsCollector periodicStats, long start) {
-    if (periodicStats != null) {
-      periodicStats.recordCallback(this, System.nanoTime() - start);
-    }
+  private void recordCompletion(PeriodicStatsCollector periodicStats, long start) {
+    periodicStats.recordCompletion(this, periodicStats.perf.callbackTiming ? System.nanoTime() - start : -1);
   }
 
   private void cancelTimeoutRegistration() {
