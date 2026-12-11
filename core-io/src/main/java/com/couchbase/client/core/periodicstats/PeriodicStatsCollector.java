@@ -117,7 +117,14 @@ public class PeriodicStatsCollector {
     long q00, q01, q02, q03, q04, q05, q06, q07, q08, q09, q10, q11, q12, q13, q14, q15;
   }
 
+  // THROWAWAY samp2: com.couchbase.perf.lean.inflight=shards|adder (default shards).  adder: one LongAdder, as upstream.
+  static final boolean INFLIGHT_ADDER = "adder".equals(System.getProperty("com.couchbase.perf.lean.inflight", "shards"));
+  private final LongAdder inflightAdder = new LongAdder();
+
   private long inflightNow() {
+    if (INFLIGHT_ADDER) {
+      return Math.max(0, inflightAdder.sum());
+    }
     // Ended first: anything counted as ended was started earlier, so is in a `started` read after it.  Never negative.
     long ended = 0;
     for (InflightShard s : inflightShards) {
@@ -416,11 +423,19 @@ public class PeriodicStatsCollector {
 
   // From BaseRequest.  Paired: each request that starts ends exactly once.  Hot path.
   public void inflightStarted() {
+    if (INFLIGHT_ADDER) {
+      inflightAdder.increment();
+      return;
+    }
     InflightShard s = inflightShard.get();
     InflightShard.STARTED.lazySet(s, s.started + 1);
   }
 
   public void inflightEnded() {
+    if (INFLIGHT_ADDER) {
+      inflightAdder.decrement();
+      return;
+    }
     InflightShard s = inflightShard.get();
     InflightShard.ENDED.lazySet(s, s.ended + 1);
   }
@@ -684,6 +699,16 @@ public class PeriodicStatsCollector {
     if (subWindows.isEmpty()) {
       return;
     }
+    // THROWAWAY samp2 diagnostic: per-thread structures never shrink, so count them.
+    int opShards = 0;
+    for (int i = 0; i < operations.length(); i++) {
+      ServiceOperationRecorder r = operations.get(i);
+      if (r != null) {
+        opShards += r.shardCount();
+      }
+    }
+    logger.info("PERF DIAG inflightAdder={} inflightShards={} rings={} opShards={} threads={}", INFLIGHT_ADDER,
+      inflightShards.size(), rings.size(), opShards, Thread.activeCount());
     try {
       List<PeriodicStatsSnapshot> subSnapshots = new ArrayList<>();
       if (config.breakdownEnabled() && subWindows.size() > 1) {
