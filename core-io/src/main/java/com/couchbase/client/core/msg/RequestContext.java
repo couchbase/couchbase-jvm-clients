@@ -168,7 +168,8 @@ public class RequestContext extends CoreContext {
         // RETRY_WAIT for resends that skip the Core (KV collection ID lookup).
         case CONN: return SDK.bit();
         case IO_WAIT: return SDK.bit() | CONN.bit() | RETRY_WAIT.bit();
-        case COMPRESS: return SDK.bit();
+        // lean8: IO_WAIT too, as the handler's write no longer stamps SDK before encoding.
+        case COMPRESS: return SDK.bit() | IO_WAIT.bit();
         // SDK as normal.  IO_WAIT/RETRY_WAIT in case a write skips the stamps before it.  COMPRESS if it threw.
         case OUTBOUND: return SDK.bit() | IO_WAIT.bit() | COMPRESS.bit() | RETRY_WAIT.bit();
         case NETWORK: return OUTBOUND.bit();
@@ -187,7 +188,7 @@ public class RequestContext extends CoreContext {
   // the IO thread's task queue, and the response), so are effectively single-writer.  The exceptions (e.g. a timeout
   // racing a response) can at worst misattribute a little time, which periodic stats accept.
   static {
-    System.err.println("PERF VARIANT lean+outbound");
+    System.err.println("PERF VARIANT lean+outbound lean7 createdAt cached; lean8 reuse timestamps");
   }
 
   private long phase;
@@ -215,6 +216,10 @@ public class RequestContext extends CoreContext {
   private final @Nullable PeriodicStatsCollector periodicStats;
   private final boolean phaseTimed;
   private final boolean attemptsRecorded;
+  // request.createdAt(), cached: phase transitions need it, and `request` is an interface.  0 if not phase timed.
+  private final long createdAtNanos;
+  // lean8: when the response arrived (dispatchLatency), if the caller had it, else 0.  Taken by takeResponseNanos.
+  private long responseNanos;
 
   @Stability.Internal
   public RequestContext(CoreContext ctx, final Request<? extends Response> request) {
@@ -243,6 +248,8 @@ public class RequestContext extends CoreContext {
     this.periodicStats = stats;
     this.phaseTimed = stats != null && stats.perf.phases;
     this.attemptsRecorded = stats != null && stats.perf.recordOperation;
+    // Set before this context is constructed (BaseRequest).
+    this.createdAtNanos = phaseTimed ? request.createdAt() : 0;
   }
 
   /**
@@ -272,6 +279,8 @@ public class RequestContext extends CoreContext {
     this.totalDispatchLatency.addAndGet(dispatchLatency);
     // Not from RETRY_WAIT: a late response must not end a retry wait.
     enterPhase(Phase.SDK, Phase.OUTBOUND.bit() | Phase.NETWORK.bit(), nowNanos);
+    // lean8: BaseRequest.succeed reuses it as the completion time.
+    responseNanos = nowNanos;
     if (attemptOpen) {
       attemptLatencyNanos = dispatchLatency;
     }
@@ -427,7 +436,7 @@ public class RequestContext extends CoreContext {
     if (apiStartNanos == 0 || !phaseTimed) {
       return this;
     }
-    long nanos = request.createdAt() - apiStartNanos - encodeLatency;
+    long nanos = createdAtNanos - apiStartNanos - encodeLatency;
     if (nanos > 0) {
       phaseSdkNanos += nanos;
     }
@@ -463,7 +472,7 @@ public class RequestContext extends CoreContext {
     if ((fromMask & (1 << (int) (current >>> PHASE_SHIFT))) == 0) {
       return;
     }
-    long offset = Math.max(0, (nowNanos != 0 ? nowNanos : System.nanoTime()) - request.createdAt());
+    long offset = Math.max(0, (nowNanos != 0 ? nowNanos : System.nanoTime()) - createdAtNanos);
     phase = ((long) to.ordinal() << PHASE_SHIFT) | (offset & PHASE_OFFSET_MASK);
     long elapsed = offset - (current & PHASE_OFFSET_MASK);
     if (elapsed > 0) {
@@ -532,6 +541,14 @@ public class RequestContext extends CoreContext {
   public void requestCompleted(long nowNanos) {
     completedAttemptNanos = closeAttemptNanos(nowNanos);
     enterPhase(Phase.DONE, nowNanos);
+  }
+
+  // lean8: the response arrival time, once, else 0.
+  @Stability.Internal
+  public long takeResponseNanos() {
+    long t = responseNanos;
+    responseNanos = 0;
+    return t;
   }
 
   // The collector, if periodic stats are enabled.
