@@ -17,7 +17,6 @@
 package com.couchbase.client.core.periodicstats;
 
 import com.couchbase.client.core.annotation.Stability;
-import com.couchbase.client.core.deps.io.netty.util.concurrent.FastThreadLocal;
 import com.couchbase.client.core.deps.org.HdrHistogram.Histogram;
 import com.couchbase.client.core.deps.org.HdrHistogram.WriterReaderPhaser;
 import com.couchbase.client.core.msg.RequestContext;
@@ -55,7 +54,8 @@ final class ServiceOperationRecorder {
 
   // Every shard ever created.  A shard outlives its thread, so what it recorded is still harvested.
   private final List<Shard> shards = new CopyOnWriteArrayList<>();
-  private final FastThreadLocal<Shard> shard = new FastThreadLocal<Shard>() {
+  // lean9: JDK ThreadLocal, see PeriodicStatsCollector.inflightShard.
+  private final ThreadLocal<Shard> shard = new ThreadLocal<Shard>() {
     @Override
     protected Shard initialValue() {
       Shard s = new Shard(srvReported);

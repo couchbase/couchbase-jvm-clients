@@ -89,15 +89,13 @@ public class PeriodicStatsCollector {
   // thread with ordered (unfenced) stores.  In flight = sum(started) - sum(ended).  Callers start requests and IO
   // threads usually end them, so a shared counter would bounce its cache line between them on every request.
   private final java.util.List<InflightShard> inflightShards = new java.util.concurrent.CopyOnWriteArrayList<>();
-  private final com.couchbase.client.core.deps.io.netty.util.concurrent.FastThreadLocal<InflightShard> inflightShard =
-    new com.couchbase.client.core.deps.io.netty.util.concurrent.FastThreadLocal<InflightShard>() {
-      @Override
-      protected InflightShard initialValue() {
-        InflightShard s = new InflightShard();
-        inflightShards.add(s);
-        return s;
-      }
-    };
+  // lean9: JDK ThreadLocal, not Netty's FastThreadLocal: caller threads aren't FastThreadLocalThreads, and their
+  // slow-path lookups made Netty's own hot FastThreadLocal users (Recycler.get) compile too big to inline.
+  private final ThreadLocal<InflightShard> inflightShard = ThreadLocal.withInitial(() -> {
+    InflightShard s = new InflightShard();
+    inflightShards.add(s);
+    return s;
+  });
 
   // THROWAWAY lean3: padded onto its own cache lines (see ServiceOperationRecorder.Pad0).
   abstract static class InflightPad0 {
@@ -251,20 +249,16 @@ public class PeriodicStatsCollector {
   // land in the next window, as already accepted.
   static final boolean DEFER = !"false".equals(System.getProperty("com.couchbase.perf.lean.defer", "true"));
   static {
-    System.err.println("PERF VARIANT lean6 defer=" + DEFER);
+    System.err.println("PERF VARIANT lean6 defer=" + DEFER + "; lean9 JDK ThreadLocal");
   }
   private static final long DRAIN_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
 
   private final java.util.List<CompletionRing> rings = new java.util.concurrent.CopyOnWriteArrayList<>();
-  private final com.couchbase.client.core.deps.io.netty.util.concurrent.FastThreadLocal<CompletionRing> ring =
-    new com.couchbase.client.core.deps.io.netty.util.concurrent.FastThreadLocal<CompletionRing>() {
-      @Override
-      protected CompletionRing initialValue() {
-        CompletionRing r = new CompletionRing();
-        rings.add(r);
-        return r;
-      }
-    };
+  private final ThreadLocal<CompletionRing> ring = ThreadLocal.withInitial(() -> {
+    CompletionRing r = new CompletionRing();
+    rings.add(r);
+    return r;
+  });
   private volatile boolean draining;
   private @Nullable Thread drainer;
 
