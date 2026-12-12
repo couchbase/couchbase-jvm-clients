@@ -29,11 +29,11 @@ import com.couchbase.client.protostellar.admin.collection.v1.CreateScopeRequest;
 import com.couchbase.client.protostellar.admin.collection.v1.DeleteCollectionRequest;
 import com.couchbase.client.protostellar.admin.collection.v1.DeleteScopeRequest;
 import com.couchbase.client.protostellar.admin.collection.v1.ListCollectionsRequest;
+import com.couchbase.client.protostellar.admin.collection.v1.UpdateCollectionRequest;
 
 import java.time.Duration;
 
 import static com.couchbase.client.core.protostellar.CoreProtostellarUtil.createSpan;
-import static com.couchbase.client.core.protostellar.CoreProtostellarUtil.unsupportedCurrentlyInProtostellar;
 
 /**
  * For creating Protostellar GRPC requests.
@@ -60,7 +60,7 @@ public class CoreProtostellarCollectionManagerRequests {
       request.setMaxExpirySecs(Math.toIntExact(settings.maxExpiry().getSeconds()));
     }
     if (settings.history() != null) {
-      throw unsupportedCurrentlyInProtostellar();
+      request.setHistoryRetentionEnabled(settings.history());
     }
 
     return new ProtostellarCollectionManagerRequest<>(request.build(),
@@ -68,6 +68,37 @@ public class CoreProtostellarCollectionManagerRequests {
       bucketName, scopeName, collectionName,
       TracingIdentifiers.SPAN_REQUEST_MC_CREATE_COLLECTION,
       createSpan(core, TracingIdentifiers.SPAN_REQUEST_MC_CREATE_COLLECTION, CoreDurability.NONE, opts.parentSpan().orElse(null)),
+      timeout,
+      false,
+      opts.retryStrategy().orElse(core.context().environment().retryStrategy()),
+      opts.clientContext());
+  }
+
+  public static ProtostellarRequest<UpdateCollectionRequest> updateCollectionRequest(CoreProtostellar core,
+                                                                                     String bucketName,
+                                                                                     String scopeName,
+                                                                                     String collectionName,
+                                                                                     CoreCreateOrUpdateCollectionSettings settings,
+                                                                                     CoreCommonOptions opts) {
+    Duration timeout = CoreProtostellarUtil.managementTimeout(opts.timeout(), core);
+
+    UpdateCollectionRequest.Builder request = UpdateCollectionRequest.newBuilder()
+      .setBucketName(bucketName)
+      .setScopeName(scopeName)
+      .setCollectionName(collectionName);
+
+    if (settings.maxExpiry() != null) {
+      request.setMaxExpirySecs(Math.toIntExact(settings.maxExpiry().getSeconds()));
+    }
+    if (settings.history() != null) {
+      request.setHistoryRetentionEnabled(settings.history());
+    }
+
+    return new ProtostellarCollectionManagerRequest<>(request.build(),
+      core,
+      bucketName, scopeName, collectionName,
+      TracingIdentifiers.SPAN_REQUEST_MC_UPDATE_COLLECTION,
+      createSpan(core, TracingIdentifiers.SPAN_REQUEST_MC_UPDATE_COLLECTION, CoreDurability.NONE, opts.parentSpan().orElse(null)),
       timeout,
       false,
       opts.retryStrategy().orElse(core.context().environment().retryStrategy()),
