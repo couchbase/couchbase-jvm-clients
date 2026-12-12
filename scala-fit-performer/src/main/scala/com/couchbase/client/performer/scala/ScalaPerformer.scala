@@ -157,8 +157,7 @@ class ScalaPerformer extends CorePerformer {
       responseObserver: StreamObserver[ClusterConnectionCloseResponse]
   ): Unit = {
     try {
-      clusterConnections(request.getClusterConnectionId).close()
-      clusterConnections.remove(request.getClusterConnectionId)
+      clusterConnections.remove(request.getClusterConnectionId).get.close()
       ClusterConnectionCreateRequest.getDefaultInstance.newBuilderForType
       responseObserver.onNext(
         ClusterConnectionCloseResponse.newBuilder
@@ -178,8 +177,16 @@ class ScalaPerformer extends CorePerformer {
       responseObserver: StreamObserver[DisconnectConnectionsResponse]
   ): Unit = {
     try {
-      clusterConnections.foreach(cc => cc._2.cluster.disconnect())
-      clusterConnections.clear()
+      // Closes every connection, even if closing one fails.
+      clusterConnections.keys.toList.foreach { id =>
+        clusterConnections.remove(id).foreach { connection =>
+          try connection.close()
+          catch {
+            case err: Throwable =>
+              logger.warn(s"Failed to close cluster connection $id", err)
+          }
+        }
+      }
       responseObserver.onNext(DisconnectConnectionsResponse.newBuilder.build)
       responseObserver.onCompleted()
     } catch {
