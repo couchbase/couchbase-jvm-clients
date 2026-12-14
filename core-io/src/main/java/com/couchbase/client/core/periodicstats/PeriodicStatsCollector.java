@@ -117,13 +117,42 @@ public class PeriodicStatsCollector {
     long q00, q01, q02, q03, q04, q05, q06, q07, q08, q09, q10, q11, q12, q13, q14, q15;
   }
 
-  // THROWAWAY samp2: com.couchbase.perf.lean.inflight=shards|adder (default shards).  adder: one LongAdder, as upstream.
-  static final boolean INFLIGHT_ADDER = "adder".equals(System.getProperty("com.couchbase.perf.lean.inflight", "shards"));
+  // THROWAWAY samp2/samp3: com.couchbase.perf.lean.inflight=shards|adder|hybrid (default shards).
+  //   shards: a per-thread shard on every thread.  Leaks one shard per short-lived caller thread (txn: ~285k in 2 min).
+  //   adder:  one LongAdder, as upstream.
+  //   hybrid: the per-thread shard only on the core's own Netty event-loop threads (long-lived, bounded), the
+  //           LongAdder on every other thread.
+  static final String INFLIGHT_MODE = System.getProperty("com.couchbase.perf.lean.inflight", "shards");
+  static final boolean INFLIGHT_ADDER = "adder".equals(INFLIGHT_MODE);
+  static final boolean INFLIGHT_HYBRID = "hybrid".equals(INFLIGHT_MODE);
+  static {
+    System.err.println("PERF VARIANT samp3 inflight=" + (INFLIGHT_ADDER ? "adder" : INFLIGHT_HYBRID ? "hybrid" : "shards"));
+  }
   private final LongAdder inflightAdder = new LongAdder();
+
+  // The core's event loops come from IoEnvironment's (shaded) DefaultThreadFactory.  The shaded class, so a user's own
+  // unshaded Netty threads don't match.
+  private static boolean onCoreEventLoop() {
+    return Thread.currentThread() instanceof com.couchbase.client.core.deps.io.netty.util.concurrent.FastThreadLocalThread;
+  }
 
   private long inflightNow() {
     if (INFLIGHT_ADDER) {
       return Math.max(0, inflightAdder.sum());
+    }
+    if (INFLIGHT_HYBRID) {
+      // In flight = sum(shard started) + adder - sum(shard ended).  Ends before starts, as below; the adder holds both
+      // (other threads' starts minus their ends), so it goes in between.  Not a snapshot, hence the clamp.
+      long ended = 0;
+      for (InflightShard s : inflightShards) {
+        ended += s.ended;
+      }
+      long adder = inflightAdder.sum();
+      long started = 0;
+      for (InflightShard s : inflightShards) {
+        started += s.started;
+      }
+      return Math.max(0, started + adder - ended);
     }
     // Ended first: anything counted as ended was started earlier, so is in a `started` read after it.  Never negative.
     long ended = 0;
@@ -423,7 +452,7 @@ public class PeriodicStatsCollector {
 
   // From BaseRequest.  Paired: each request that starts ends exactly once.  Hot path.
   public void inflightStarted() {
-    if (INFLIGHT_ADDER) {
+    if (INFLIGHT_ADDER || (INFLIGHT_HYBRID && !onCoreEventLoop())) {
       inflightAdder.increment();
       return;
     }
@@ -432,7 +461,7 @@ public class PeriodicStatsCollector {
   }
 
   public void inflightEnded() {
-    if (INFLIGHT_ADDER) {
+    if (INFLIGHT_ADDER || (INFLIGHT_HYBRID && !onCoreEventLoop())) {
       inflightAdder.decrement();
       return;
     }
@@ -707,7 +736,7 @@ public class PeriodicStatsCollector {
         opShards += r.shardCount();
       }
     }
-    logger.info("PERF DIAG inflightAdder={} inflightShards={} rings={} opShards={} threads={}", INFLIGHT_ADDER,
+    logger.info("PERF DIAG inflight={} inflightShards={} rings={} opShards={} threads={}", INFLIGHT_MODE,
       inflightShards.size(), rings.size(), opShards, Thread.activeCount());
     try {
       List<PeriodicStatsSnapshot> subSnapshots = new ArrayList<>();
