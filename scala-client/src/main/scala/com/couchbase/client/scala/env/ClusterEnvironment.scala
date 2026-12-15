@@ -83,6 +83,7 @@ object ClusterEnvironment {
       ]] = Seq(),
       private[scala] val thresholdRequestTracerConfig: Option[ThresholdRequestTracerConfig] = None,
       private[scala] val loggingMeterConfig: Option[LoggingMeterConfig] = None,
+      private[scala] val periodicStatsConfig: Option[PeriodicStatsConfig] = None,
       private[scala] val transactionsConfig: Option[TransactionsConfig] = None,
       private[scala] val error: Option[Throwable] = None,
       private[scala] val preferredServerGroup: Option[String] = None
@@ -250,6 +251,15 @@ object ClusterEnvironment {
       copy(loggingMeterConfig = Some(config))
     }
 
+    /** Allows configuring the periodic stats.
+      *
+      * @return this, for chaining purposes.
+      */
+    @Volatile
+    def periodicStatsConfig(config: PeriodicStatsConfig): ClusterEnvironment.Builder = {
+      copy(periodicStatsConfig = Some(config))
+    }
+
     /** Configurations transactions.
       *
       * @return this, for chaining purposes.
@@ -367,6 +377,7 @@ class ClusterEnvironment(private[scala] val builder: ClusterEnvironment.Builder)
     coreBuilder.thresholdRequestTracerConfig(v.toCore)
   )
   builder.loggingMeterConfig.foreach(v => coreBuilder.loggingMeterConfig(v.toCore))
+  builder.periodicStatsConfig.foreach(v => coreBuilder.periodicStatsConfig(b => v.applyTo(b)))
   builder.transactionsConfig match {
     case Some(value) => coreBuilder.transactionsConfig(value.toCore)
     // Always provide a config so we can supply the supported extensions
