@@ -503,7 +503,8 @@ public class KeyValueMessageHandler extends ChannelDuplexHandler {
     request.context().serverLatency(serverTime);
 
     long start = writtenRequestDispatchTimings.remove(opaque);
-    request.context().dispatchLatency(System.nanoTime() - start);
+    long now = System.nanoTime();
+    request.context().dispatchLatency(now - start, now);
 
     RequestSpan dispatchSpan = writtenRequestDispatchSpans.remove(opaque);
     if (dispatchSpan != null) {
@@ -526,7 +527,14 @@ public class KeyValueMessageHandler extends ChannelDuplexHandler {
    */
   private void decodeAndComplete(final KeyValueRequest<Response> request, final ByteBuf response) {
     try {
+      boolean snappy = MemcacheProtocol.Datatype.isSnappy(MemcacheProtocol.datatype(response));
+      if (snappy) {
+        request.context().enterPhase(RequestContext.Phase.COMPRESS);
+      }
       Response decoded = request.decode(response, channelContext);
+      if (snappy) {
+        request.context().enterPhase(RequestContext.Phase.SDK);
+      }
       request.succeed(decoded);
     } catch (Throwable t) {
       request.fail(new DecodingFailureException(t.getMessage(), t, new GenericRequestErrorContext(request)));

@@ -27,6 +27,7 @@ import com.couchbase.client.core.endpoint.Endpoint;
 import com.couchbase.client.core.endpoint.EndpointContext;
 import com.couchbase.client.core.endpoint.EndpointState;
 import com.couchbase.client.core.msg.Request;
+import com.couchbase.client.core.msg.RequestContext;
 import com.couchbase.client.core.msg.Response;
 import com.couchbase.client.core.retry.AuthErrorDecider;
 import com.couchbase.client.core.retry.RetryOrchestrator;
@@ -311,6 +312,7 @@ abstract class PooledService implements Service {
    */
   private synchronized <R extends Request<? extends Response>> void connectReservedEndpoint(final R request) {
     if (!disconnected.get()) {
+      request.context().enterPhase(RequestContext.Phase.CONN);
       Endpoint endpoint = createEndpoint();
       endpointStates.register(endpoint, endpoint);
 
