@@ -451,35 +451,7 @@ public abstract class BaseEndpoint implements Endpoint {
         .any()
         .exponentialBackoff(Duration.ofMillis(32), Duration.ofMillis(4096))
         .retryMax(Long.MAX_VALUE)
-        .doOnRetry(retryContext -> {
-          Throwable ex = retryContext.exception();
-
-          // We drop the severity for the BucketNotFoundException because it shows up when
-          // bootstrapping against MDS clusters and nodes with no kv service enabled on it
-          // that is bucket aware. If a bucket really does not exist we'll get an auth
-          // exception instead.
-          Event.Severity severity = ex instanceof BucketNotFoundException
-            ? Event.Severity.DEBUG
-            : Event.Severity.WARN;
-
-          Duration duration = ex instanceof TimeoutException
-            ? endpointContext.environment().timeoutConfig().connectTimeout()
-            : Duration.ofNanos(System.nanoTime() - attemptStart.get());
-
-          ex = trimNettyFromStackTrace(annotateConnectException(ex));
-          lastConnectAttemptFailure = ex;
-
-          Boolean targetInTopology = maybeDisconnectIfEndpointNoLongerInTopology(endpointContext, retryContext);
-
-          endpointContext.environment().eventBus().publish(new EndpointConnectionFailedEvent(
-            severity,
-            duration,
-            endpointContext,
-            retryContext.iteration(),
-            ex,
-            targetInTopology
-          ));
-        })
+        .doOnRetry(retryContext -> publishConnectFailed(endpointContext, attemptStart, retryContext))
         .toReactorRetry()
       )
       // A connect attempt can fail just as the connect timeout fires (Netty's connect timeout, and the KV handshake
@@ -538,6 +510,36 @@ public abstract class BaseEndpoint implements Endpoint {
             error)
         )
       );
+  }
+
+  private void publishConnectFailed(EndpointContext endpointContext, AtomicLong attemptStart, RetryContext<Object> retryContext) {
+    Throwable ex = retryContext.exception();
+
+    // We drop the severity for the BucketNotFoundException because it shows up when
+    // bootstrapping against MDS clusters and nodes with no kv service enabled on it
+    // that is bucket aware. If a bucket really does not exist we'll get an auth
+    // exception instead.
+    Event.Severity severity = ex instanceof BucketNotFoundException
+      ? Event.Severity.DEBUG
+      : Event.Severity.WARN;
+
+    Duration duration = ex instanceof TimeoutException
+      ? endpointContext.environment().timeoutConfig().connectTimeout()
+      : Duration.ofNanos(System.nanoTime() - attemptStart.get());
+
+    ex = trimNettyFromStackTrace(annotateConnectException(ex));
+    lastConnectAttemptFailure = ex;
+
+    Boolean targetInTopology = maybeDisconnectIfEndpointNoLongerInTopology(endpointContext, retryContext);
+
+    endpointContext.environment().eventBus().publish(new EndpointConnectionFailedEvent(
+      severity,
+      duration,
+      endpointContext,
+      retryContext.iteration(),
+      ex,
+      targetInTopology
+    ));
   }
 
   // Check whether this endpoint's target host is still in the current cluster topology. If it persistently isn't, the
