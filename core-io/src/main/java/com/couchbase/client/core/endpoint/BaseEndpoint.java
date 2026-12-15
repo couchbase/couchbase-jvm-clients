@@ -337,6 +337,8 @@ public abstract class BaseEndpoint implements Endpoint {
     final EndpointContext endpointContext = this.endpointContext.get();
 
     final AtomicLong attemptStart = new AtomicLong();
+    // The channel of the current attempt; this.channel is only set once an attempt connects.
+    final AtomicReference<@Nullable Channel> attemptChannel = new AtomicReference<>();
     Mono
       .defer((Supplier<Mono<Channel>>) () -> {
         CoreEnvironment env = endpointContext.environment();
@@ -419,6 +421,7 @@ public abstract class BaseEndpoint implements Endpoint {
         state.transition(EndpointState.CONNECTING);
         attemptStart.set(System.nanoTime());
         ChannelFuture connectFuture = channelBootstrap.connect();
+        attemptChannel.set(connectFuture.channel());
         return channelFutureIntoMono(connectFuture)
           // Netty completes this "connect" future immediately _prior_ to calling channelActive.
           // Publishing on a different scheduler ensures any writes triggered by "connect"
@@ -437,7 +440,7 @@ public abstract class BaseEndpoint implements Endpoint {
             new EndpointConnectionAbortedEvent(
               Duration.ofNanos(System.nanoTime() - attemptStart.get()),
               endpointContext,
-              ConnectTimings.toMap(channel))
+              ConnectTimings.toMap(attemptChannel.get()))
           );
           return Mono.empty();
         } else {
