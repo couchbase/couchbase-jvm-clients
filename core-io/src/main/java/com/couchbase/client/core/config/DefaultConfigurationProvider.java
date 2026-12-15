@@ -107,6 +107,7 @@ import static com.couchbase.client.core.logging.RedactableArgument.redactMeta;
 import static com.couchbase.client.core.logging.RedactableArgument.redactSystem;
 import static com.couchbase.client.core.util.CbStrings.nullToEmpty;
 import static com.couchbase.client.core.util.ConnectionStringUtil.fromDnsSrvOrThrowIfTlsRequired;
+import static com.couchbase.client.core.util.ConnectionStringUtil.stripDnsSrvPrefix;
 import static java.util.Collections.emptySet;
 import static java.util.Objects.requireNonNull;
 import static java.util.stream.Collectors.toSet;
@@ -966,7 +967,7 @@ public class DefaultConfigurationProvider implements ConfigurationProvider {
    * @return the (potentially empty) DNS SRV records after the lookup.
    */
   protected List<String> performDnsSrvLookup(boolean tlsEnabled) throws NamingException {
-    return fromDnsSrvOrThrowIfTlsRequired(connectionString.hosts().get(0).host(), tlsEnabled);
+    return fromDnsSrvOrThrowIfTlsRequired(stripDnsSrvPrefix(connectionString.hosts().get(0).host()), tlsEnabled);
   }
 
   private Mono<ProposedBucketConfigContext> fetchBucketConfigs(final String name, final Set<SeedNode> seedNodes,
