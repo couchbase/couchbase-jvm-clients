@@ -22,6 +22,7 @@ import com.couchbase.client.core.periodicstats.PeriodicStatsSnapshot.Connections
 import com.couchbase.client.core.periodicstats.PeriodicStatsSnapshot.Latency;
 import com.couchbase.client.core.periodicstats.PeriodicStatsSnapshot.Net;
 import com.couchbase.client.core.periodicstats.PeriodicStatsSnapshot.ServiceStats;
+import com.couchbase.client.core.periodicstats.PeriodicStatsSnapshot.Sys;
 import org.jspecify.annotations.Nullable;
 
 import java.math.BigDecimal;
@@ -73,6 +74,7 @@ public final class PeriodicStatsFormatter {
       net += issues;
     }
     addWithSubWindows(lines, net, breakdown, s, zone, (sub, sb) -> sb.append(net(sub.net())));
+    addWithSubWindows(lines, sys(s.sys(), true, zone), breakdown, s, zone, (sub, sb) -> sb.append(sys(sub.sys(), false, zone)));
 
     return lines;
   }
@@ -166,6 +168,37 @@ public final class PeriodicStatsFormatter {
     return sb.toString();
   }
 
+  private static String sys(Sys sys, boolean detailed, ZoneId zone) {
+    StringBuilder sb = new StringBuilder(pad("sys"));
+    sb.append("cpu proc avg=").append(percent(sys.processCpuAvgPercent()))
+      .append(" max=").append(percent(sys.processCpuMaxPercent()))
+      .append(" host avg=").append(percent(sys.hostCpuAvgPercent()))
+      .append(" max=").append(percent(sys.hostCpuMaxPercent()));
+
+    sb.append(SEP).append("heap avg=").append(bytesOrDash(sys.heapAvgBytes()))
+      .append(" max=").append(bytesOrDash(sys.heapMaxUsedBytes()));
+    if (detailed) {
+      sb.append('/').append(bytes(sys.heapLimitBytes()));
+    }
+    sb.append(" after_gc=").append(bytesOrDash(sys.heapAfterGcBytes()));
+
+    if (sys.rssMaxBytes() != null) {
+      sb.append(SEP).append("rss max=").append(bytes(sys.rssMaxBytes()));
+      if (detailed && sys.rssLimitBytes() != null) {
+        sb.append('/').append(bytes(sys.rssLimitBytes()));
+      }
+    }
+
+    sb.append(SEP).append("gc n=").append(count(sys.gcCount()))
+      .append(" total=").append(duration(sys.gcTotal()))
+      .append(" max=").append(durationOrDash(sys.gcMax()));
+    if (detailed && sys.gcCount() > 0) {
+      sb.append(at(sys.gcMaxAt(), zone));
+    }
+    return sb.toString();
+  }
+
+  // Fixed width, so fields line up across lines and intervals.  Longer service names overflow rather than truncate.
   private static String pad(String label) {
     StringBuilder sb = new StringBuilder(label);
     while (sb.length() < LABEL_WIDTH) {
@@ -224,6 +257,31 @@ public final class PeriodicStatsFormatter {
       return decimal(ms) + "ms";
     }
     return decimal(ms / 1000) + "s";
+  }
+
+  static String bytesOrDash(@Nullable Long b) {
+    return b == null ? "-" : bytes(b);
+  }
+
+  static String durationOrDash(@Nullable Duration d) {
+    return d == null ? "-" : duration(d);
+  }
+
+  static String bytes(long b) {
+    if (b < 1024) {
+      return b + "B";
+    }
+    if (b < 1024L * 1024) {
+      return decimal(b / 1024.0) + "KB";
+    }
+    if (b < 1024L * 1024 * 1024) {
+      return decimal(b / (1024.0 * 1024)) + "MB";
+    }
+    return decimal(b / (1024.0 * 1024 * 1024)) + "GB";
+  }
+
+  static String percent(@Nullable Double p) {
+    return p == null ? "-" : Math.round(p) + "%";
   }
 
   static String decimal(double v) {

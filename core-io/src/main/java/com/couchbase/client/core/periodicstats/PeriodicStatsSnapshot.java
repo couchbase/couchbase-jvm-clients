@@ -39,6 +39,7 @@ public final class PeriodicStatsSnapshot {
   private final Duration duration;
   private final Map<ServiceType, ServiceStats> services;
   private final Net net;
+  private final Sys sys;
   private final List<String> breakdownReasons;
   private final List<PeriodicStatsSnapshot> subWindows;
 
@@ -47,6 +48,7 @@ public final class PeriodicStatsSnapshot {
     Duration duration,
     Map<ServiceType, ServiceStats> services,
     Net net,
+    Sys sys,
     List<String> breakdownReasons,
     List<PeriodicStatsSnapshot> subWindows
   ) {
@@ -54,6 +56,7 @@ public final class PeriodicStatsSnapshot {
     this.duration = requireNonNull(duration);
     this.services = Collections.unmodifiableMap(services.isEmpty() ? new EnumMap<>(ServiceType.class) : new EnumMap<>(services));
     this.net = requireNonNull(net);
+    this.sys = requireNonNull(sys);
     this.breakdownReasons = Collections.unmodifiableList(new ArrayList<>(breakdownReasons));
     this.subWindows = Collections.unmodifiableList(new ArrayList<>(subWindows));
   }
@@ -73,6 +76,10 @@ public final class PeriodicStatsSnapshot {
 
   public Net net() {
     return net;
+  }
+
+  public Sys sys() {
+    return sys;
   }
 
   public List<String> breakdownReasons() {
@@ -102,6 +109,7 @@ public final class PeriodicStatsSnapshot {
     services.forEach((type, svc) -> svcs.put(type.id(), svc.exportAsMap()));
     m.put("services", svcs);
     m.put("net", net.exportAsMap());
+    m.put("sys", sys.exportAsMap());
     if (!breakdownReasons.isEmpty()) {
       m.put("breakdown", breakdownReasons);
     }
@@ -304,4 +312,128 @@ public final class PeriodicStatsSnapshot {
     }
   }
 
+  public static final class Sys {
+    private final @Nullable Double processCpuAvgPercent;
+    private final @Nullable Double processCpuMaxPercent;
+    private final @Nullable Double hostCpuAvgPercent;
+    private final @Nullable Double hostCpuMaxPercent;
+    private final @Nullable Long heapAvgBytes;
+    private final @Nullable Long heapMaxUsedBytes;
+    private final long heapLimitBytes;
+    private final @Nullable Long heapAfterGcBytes;
+    private final @Nullable Long rssMaxBytes;
+    private final @Nullable Long rssLimitBytes;
+    private final long gcCount;
+    private final Duration gcTotal;
+    private final @Nullable Duration gcMax;
+    private final @Nullable Instant gcMaxAt;
+
+    // Nullable fields are null where the platform does not provide them (e.g. RSS off Linux).
+    public Sys(
+      @Nullable Double processCpuAvgPercent,
+      @Nullable Double processCpuMaxPercent,
+      @Nullable Double hostCpuAvgPercent,
+      @Nullable Double hostCpuMaxPercent,
+      @Nullable Long heapAvgBytes,
+      @Nullable Long heapMaxUsedBytes,
+      long heapLimitBytes,
+      @Nullable Long heapAfterGcBytes,
+      @Nullable Long rssMaxBytes,
+      @Nullable Long rssLimitBytes,
+      long gcCount,
+      Duration gcTotal,
+      @Nullable Duration gcMax,
+      @Nullable Instant gcMaxAt
+    ) {
+      this.processCpuAvgPercent = processCpuAvgPercent;
+      this.processCpuMaxPercent = processCpuMaxPercent;
+      this.hostCpuAvgPercent = hostCpuAvgPercent;
+      this.hostCpuMaxPercent = hostCpuMaxPercent;
+      this.heapAvgBytes = heapAvgBytes;
+      this.heapMaxUsedBytes = heapMaxUsedBytes;
+      this.heapLimitBytes = heapLimitBytes;
+      this.heapAfterGcBytes = heapAfterGcBytes;
+      this.rssMaxBytes = rssMaxBytes;
+      this.rssLimitBytes = rssLimitBytes;
+      this.gcCount = gcCount;
+      this.gcTotal = requireNonNull(gcTotal);
+      this.gcMax = gcMax;
+      this.gcMaxAt = gcMaxAt;
+    }
+
+    public @Nullable Double processCpuAvgPercent() {
+      return processCpuAvgPercent;
+    }
+
+    public @Nullable Double processCpuMaxPercent() {
+      return processCpuMaxPercent;
+    }
+
+    public @Nullable Double hostCpuAvgPercent() {
+      return hostCpuAvgPercent;
+    }
+
+    public @Nullable Double hostCpuMaxPercent() {
+      return hostCpuMaxPercent;
+    }
+
+    public @Nullable Long heapAvgBytes() {
+      return heapAvgBytes;
+    }
+
+    public @Nullable Long heapMaxUsedBytes() {
+      return heapMaxUsedBytes;
+    }
+
+    public long heapLimitBytes() {
+      return heapLimitBytes;
+    }
+
+    public @Nullable Long heapAfterGcBytes() {
+      return heapAfterGcBytes;
+    }
+
+    public @Nullable Long rssMaxBytes() {
+      return rssMaxBytes;
+    }
+
+    public @Nullable Long rssLimitBytes() {
+      return rssLimitBytes;
+    }
+
+    public long gcCount() {
+      return gcCount;
+    }
+
+    public Duration gcTotal() {
+      return gcTotal;
+    }
+
+    public @Nullable Duration gcMax() {
+      return gcMax;
+    }
+
+    public @Nullable Instant gcMaxAt() {
+      return gcMaxAt;
+    }
+
+    Map<String, Object> exportAsMap() {
+      Map<String, Object> m = new LinkedHashMap<>();
+      putIfNotNull(m, "cpu_proc_avg_pct", processCpuAvgPercent);
+      putIfNotNull(m, "cpu_proc_max_pct", processCpuMaxPercent);
+      putIfNotNull(m, "cpu_host_avg_pct", hostCpuAvgPercent);
+      putIfNotNull(m, "cpu_host_max_pct", hostCpuMaxPercent);
+      putIfNotNull(m, "heap_avg_bytes", heapAvgBytes);
+      putIfNotNull(m, "heap_max_bytes", heapMaxUsedBytes);
+      m.put("heap_limit_bytes", heapLimitBytes);
+      putIfNotNull(m, "heap_after_gc_bytes", heapAfterGcBytes);
+      putIfNotNull(m, "rss_max_bytes", rssMaxBytes);
+      putIfNotNull(m, "rss_limit_bytes", rssLimitBytes);
+      m.put("gc_count", gcCount);
+      m.put("gc_total_us", micros(gcTotal));
+      putIfNotNull(m, "gc_max_us", gcMax == null ? null : micros(gcMax));
+      putIfNotNull(m, "gc_max_at", gcMaxAt == null ? null : gcMaxAt.toString());
+      return m;
+    }
+  }
 }

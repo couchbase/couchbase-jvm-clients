@@ -56,12 +56,17 @@ import static java.util.Objects.requireNonNull;
 // The first tick is delayed until a round time (e.g. the next whole minute for a 5m interval with 5 sub-windows),
 // so that windows line up with the clock and are easy to read in logs.  After that the task repeats at a fixed rate.
 // The first interval is therefore usually partial, as is the last one, produced by stop().
+//
+// A second repeating task ("sampler") runs every second, not aligned to sub-windows, to catch peaks that a reading
+// at the tick alone would miss.  Each sample goes into the current sub-window.  Each harvest also samples, so the
+// end of a window is covered.
 @Stability.Internal
 public class PeriodicStatsCollector {
   private static final Logger logger = LoggerFactory.getLogger(PeriodicStatsCollector.class);
   private static final ServiceType[] SERVICE_TYPES = ServiceType.values();
   private static final RetryReason[] RETRY_REASONS = RetryReason.values();
   private static final PeriodicStatsCollector DISABLED = new PeriodicStatsCollector();
+  private static final long SAMPLE_MILLIS = 1000;
 
   private final PeriodicStatsConfig config;
   private final @Nullable EventBus eventBus;
@@ -91,13 +96,16 @@ public class PeriodicStatsCollector {
   private boolean stopped;
   private @Nullable CoreContext coreContext;
   private @Nullable Disposable task;
+  private @Nullable Disposable sampleTask;
   private final List<Window> subWindows = new ArrayList<>();
   private Instant windowStart = Instant.EPOCH;
   private int ticksUntilIntervalEnd;
   private long nextTickDueNanos;
-  // Largest scheduling lag seen by the tick in the current sub-window.
+  private long nextSampleDueNanos;
+  // Largest scheduling lag seen by the tick or sampler in the current sub-window.
   private long schedLagMaxNanos;
   private long subWindowNanos;
+  private @Nullable SysRecorder sys;
 
   public PeriodicStatsCollector(PeriodicStatsConfig config, EventBus eventBus, Scheduler scheduler) {
     this.config = requireNonNull(config);
@@ -292,11 +300,25 @@ public class PeriodicStatsCollector {
     ticksUntilIntervalEnd = numSubWindows - subWindowIndex;
     subWindowNanos = TimeUnit.MILLISECONDS.toNanos(subWindowMillis);
     nextTickDueNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(initialDelayMillis);
+    nextSampleDueNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SAMPLE_MILLIS);
+
+    try {
+      sys = new SysRecorder();
+    } catch (Throwable t) {
+      // E.g. com.sun.management missing on this JVM.
+      logger.debug("Process and JVM stats not available for periodic stats", t);
+    }
 
     try {
       task = requireNonNull(scheduler).schedulePeriodically(this::tick, initialDelayMillis, subWindowMillis, TimeUnit.MILLISECONDS);
     } catch (RuntimeException e) {
       logger.warn("Failed to start periodic stats collection; periodic stats will not be available", e);
+    }
+
+    try {
+      sampleTask = requireNonNull(scheduler).schedulePeriodically(this::sample, SAMPLE_MILLIS, SAMPLE_MILLIS, TimeUnit.MILLISECONDS);
+    } catch (RuntimeException e) {
+      logger.warn("Failed to start periodic stats sampling; peak values will not be available", e);
     }
   }
 
@@ -309,6 +331,9 @@ public class PeriodicStatsCollector {
     if (task != null) {
       task.dispose();
     }
+    if (sampleTask != null) {
+      sampleTask.dispose();
+    }
     try {
       Instant now = Instant.now();
       if (now.isAfter(windowStart)) {
@@ -318,6 +343,9 @@ public class PeriodicStatsCollector {
     } catch (Throwable t) {
       logger.warn("Failed to complete final periodic stats interval", t);
     }
+    if (sys != null) {
+      sys.close();
+    }
   }
 
   // Must not throw: an exception escaping a periodic task would silently cancel all future runs.
@@ -326,6 +354,26 @@ public class PeriodicStatsCollector {
       tickInternal();
     } catch (Throwable t) {
       logger.warn("Periodic stats collection failed for this sub-window; will try again next sub-window", t);
+    }
+  }
+
+  // Must not throw, as tick().
+  private void sample() {
+    try {
+      sampleInternal();
+    } catch (Throwable t) {
+      logger.debug("Periodic stats sample failed; will try again next second", t);
+    }
+  }
+
+  private synchronized void sampleInternal() {
+    if (stopped) {
+      return;
+    }
+    recordSchedLag(System.nanoTime() - nextSampleDueNanos);
+    nextSampleDueNanos += TimeUnit.MILLISECONDS.toNanos(SAMPLE_MILLIS);
+    if (sys != null) {
+      sys.sample();
     }
   }
 
@@ -381,7 +429,7 @@ public class PeriodicStatsCollector {
         retriesByReason.put(RETRY_REASONS[i].name(), n);
       }
     }
-    return new Window(start, end, schedLag, ops, conns, retriesByReason);
+    return new Window(start, end, schedLag, ops, conns, retriesByReason, sys == null ? Window.SysData.NONE : sys.harvest());
   }
 
   // Called with `this` held.
