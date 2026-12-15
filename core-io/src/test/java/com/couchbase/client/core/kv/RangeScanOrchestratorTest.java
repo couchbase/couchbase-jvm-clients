@@ -275,6 +275,8 @@ class RangeScanOrchestratorTest {
     // Limit is reached while scanning the first partition.
     orchestrator.runSamplingScan(new TestSamplingScan(2), new TestScanOptions());
 
+    // Reaching the limit cancels the scan, but the spans stay open until the partition's requests finish.
+    waitUntilCondition(() -> tracer.spans().stream().allMatch(span -> span.ended));
     assertScanSpanTree(tracer, null, 1);
   }
 
