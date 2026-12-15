@@ -126,6 +126,18 @@ public class ClusterEnvironmentDslBuilder {
         loggingMeterConfigDslBuilder.initializer()
     }
 
+    // Core exposes this builder only via a Consumer, so grab it on first use.
+    private var periodicStatsConfigDslBuilder: PeriodicStatsConfigDslBuilder? = null
+
+    @VolatileCouchbaseApi
+    public fun periodicStats(initializer: PeriodicStatsConfigDslBuilder.() -> Unit) {
+        wrapped.periodicStatsConfig { builder ->
+            val dsl = periodicStatsConfigDslBuilder
+                ?: PeriodicStatsConfigDslBuilder(builder).also { periodicStatsConfigDslBuilder = it }
+            dsl.initializer()
+        }
+    }
+
     private var transactionsConfigDslBuilder = TransactionsConfigDslBuilder()
     @VolatileCouchbaseApi
     public fun transactions(initializer: TransactionsConfigDslBuilder.() -> Unit) {
