@@ -105,7 +105,7 @@ public class RangeScanCreateRequest extends PredeterminedPartitionRequest<RangeS
   }
 
   /**
-   * @param seed The seed for the whole scan. Must not be negative; the server drops the connection if it is.
+   * @param seed The seed for this partition. Must not be negative; the server drops the connection if it is.
    */
   public static RangeScanCreateRequest forSamplingScan(CoreSamplingScan samplingScan,
                                                        long seed,
