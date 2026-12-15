@@ -128,13 +128,15 @@ public final class PeriodicStatsSnapshot {
     private final Map<String, Long> errors;
     private final @Nullable Latency client;
     private final @Nullable Latency server;
+    private final Connections connections;
 
     // errors: by error name (RFC name where one exists), unexpected errors only.  client: null if no ops.  server: null if none reported.
-    public ServiceStats(long ops, Map<String, Long> errors, @Nullable Latency client, @Nullable Latency server) {
+    public ServiceStats(long ops, Map<String, Long> errors, @Nullable Latency client, @Nullable Latency server, Connections connections) {
       this.ops = ops;
       this.errors = Collections.unmodifiableMap(new LinkedHashMap<>(errors));
       this.client = client;
       this.server = server;
+      this.connections = requireNonNull(connections);
     }
 
     public long ops() {
@@ -142,7 +144,8 @@ public final class PeriodicStatsSnapshot {
     }
 
     public boolean hasActivity() {
-      return ops > 0 || errorCount() > 0;
+      return ops > 0 || errorCount() > 0 || connections.ok() > 0 || connections.failureCount() > 0
+        || connections.unexpected() > 0 || connections.closed() > 0;
     }
 
     public long errorCount() {
@@ -161,12 +164,18 @@ public final class PeriodicStatsSnapshot {
       return server;
     }
 
+    public Connections connections() {
+      return connections;
+    }
+
     Map<String, Object> exportAsMap() {
       Map<String, Object> m = new LinkedHashMap<>();
       m.put("ops", ops);
       m.put("errors", errors);
       putIfNotNull(m, "client_us", client == null ? null : client.exportAsMap());
       putIfNotNull(m, "server_us", server == null ? null : server.exportAsMap());
+      m.put("connect", connections.exportConnectAsMap());
+      m.put("disconnect", connections.exportDisconnectAsMap());
       return m;
     }
   }
@@ -210,12 +219,77 @@ public final class PeriodicStatsSnapshot {
     }
   }
 
+  public static final class Connections {
+    private final long ok;
+    private final Map<String, Long> failures;
+    private final long unexpected;
+    private final long closed;
+    private final @Nullable Long closedIdle;
+
+    // failures: by category (ConnectTimeout, ConnectionRefused, TlsFailure, AuthenticationFailure, BucketNotAccessible,
+    // BucketNotOnNode, Other).
+    // closedIdle: null where not applicable (KV).
+    public Connections(long ok, Map<String, Long> failures, long unexpected, long closed, @Nullable Long closedIdle) {
+      this.ok = ok;
+      this.failures = Collections.unmodifiableMap(new LinkedHashMap<>(failures));
+      this.unexpected = unexpected;
+      this.closed = closed;
+      this.closedIdle = closedIdle;
+    }
+
+    public long ok() {
+      return ok;
+    }
+
+    public long failureCount() {
+      return failures.values().stream().mapToLong(Long::longValue).sum();
+    }
+
+    public Map<String, Long> failures() {
+      return failures;
+    }
+
+    public long unexpected() {
+      return unexpected;
+    }
+
+    public long closed() {
+      return closed;
+    }
+
+    public @Nullable Long closedIdle() {
+      return closedIdle;
+    }
+
+    Map<String, Object> exportConnectAsMap() {
+      Map<String, Object> m = new LinkedHashMap<>();
+      m.put("ok", ok);
+      m.put("fail", failures);
+      return m;
+    }
+
+    Map<String, Object> exportDisconnectAsMap() {
+      Map<String, Object> m = new LinkedHashMap<>();
+      m.put("unexpected", unexpected);
+      m.put("closed", closed);
+      putIfNotNull(m, "closed_idle", closedIdle);
+      return m;
+    }
+  }
+
   public static final class Net {
+    private final Map<String, Long> retries;
     private final Duration schedLagMax;
 
+    // retries: by JVM RetryReason name, non-zero only.
     // schedLagMax: how far past their due time the SDK's own scheduled tasks ran, e.g. due to GC pauses or blocked threads.
-    public Net(Duration schedLagMax) {
+    public Net(Map<String, Long> retries, Duration schedLagMax) {
+      this.retries = Collections.unmodifiableMap(new LinkedHashMap<>(retries));
       this.schedLagMax = requireNonNull(schedLagMax);
+    }
+
+    public Map<String, Long> retries() {
+      return retries;
     }
 
     public Duration schedLagMax() {
@@ -224,6 +298,7 @@ public final class PeriodicStatsSnapshot {
 
     Map<String, Object> exportAsMap() {
       Map<String, Object> m = new LinkedHashMap<>();
+      m.put("retries", retries);
       m.put("sched_lag_max_us", micros(schedLagMax));
       return m;
     }

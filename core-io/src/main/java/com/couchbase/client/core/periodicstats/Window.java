@@ -18,6 +18,7 @@ package com.couchbase.client.core.periodicstats;
 
 import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.deps.org.HdrHistogram.Histogram;
+import com.couchbase.client.core.periodicstats.PeriodicStatsSnapshot.Connections;
 import com.couchbase.client.core.periodicstats.PeriodicStatsSnapshot.Latency;
 import com.couchbase.client.core.periodicstats.PeriodicStatsSnapshot.Net;
 import com.couchbase.client.core.periodicstats.PeriodicStatsSnapshot.ServiceStats;
@@ -49,12 +50,26 @@ final class Window {
   final Duration schedLag;
   // Only services with activity in the window.
   final Map<ServiceType, ServiceOps> ops;
+  final Map<ServiceType, ServiceConns> conns;
+  // By retry reason name (JVM RetryReason name), non-zero only.
+  final Map<String, Long> retries;
 
-  Window(Instant start, Instant end, Duration schedLag, Map<ServiceType, ServiceOps> ops) {
+  Window(Instant start, Instant end, Duration schedLag, Map<ServiceType, ServiceOps> ops, Map<ServiceType, ServiceConns> conns, Map<String, Long> retries) {
     this.start = requireNonNull(start);
     this.end = requireNonNull(end);
     this.schedLag = requireNonNull(schedLag);
+    this.retries = retries.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(new HashMap<>(retries));
     this.ops = ops.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(new EnumMap<>(ops));
+    this.conns = conns.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(new EnumMap<>(conns));
+  }
+
+  // Unexpected disconnects (as defined in RFC 0087), across all services.
+  long unexpectedDisconnects() {
+    long total = 0;
+    for (ServiceConns c : conns.values()) {
+      total += c.unexpected;
+    }
+    return total;
   }
 
   static Window merge(List<Window> windows) {
@@ -75,7 +90,19 @@ final class Window {
     Map<ServiceType, ServiceOps> mergedOps = new EnumMap<>(ServiceType.class);
     opsByService.forEach((type, list) -> mergedOps.put(type, ServiceOps.merge(list)));
 
-    return new Window(windows.get(0).start, windows.get(windows.size() - 1).end, maxSchedLag, mergedOps);
+    Map<ServiceType, List<ServiceConns>> connsByService = new EnumMap<>(ServiceType.class);
+    for (Window w : windows) {
+      w.conns.forEach((type, c) -> connsByService.computeIfAbsent(type, k -> new ArrayList<>()).add(c));
+    }
+    Map<ServiceType, ServiceConns> mergedConns = new EnumMap<>(ServiceType.class);
+    connsByService.forEach((type, list) -> mergedConns.put(type, ServiceConns.merge(list)));
+
+    Map<String, Long> mergedRetries = new HashMap<>();
+    for (Window w : windows) {
+      w.retries.forEach((reason, n) -> mergedRetries.merge(reason, n, Long::sum));
+    }
+
+    return new Window(windows.get(0).start, windows.get(windows.size() - 1).end, maxSchedLag, mergedOps, mergedConns, mergedRetries);
   }
 
   PeriodicStatsSnapshot toSnapshot(List<String> breakdownReasons, List<PeriodicStatsSnapshot> subWindows) {
@@ -85,16 +112,21 @@ final class Window {
         active.add(type);
       }
     });
+    conns.forEach((type, c) -> {
+      if (c.hasActivity()) {
+        active.add(type);
+      }
+    });
     Map<ServiceType, ServiceStats> services = new EnumMap<>(ServiceType.class);
     for (ServiceType type : active) {
-      services.put(type, serviceStats(ops.get(type)));
+      services.put(type, serviceStats(type, ops.get(type), conns.get(type)));
     }
 
     return new PeriodicStatsSnapshot(
       start,
       Duration.between(start, end),
       services,
-      new Net(schedLag),
+      new Net(sortedByCount(retries), schedLag),
       breakdownReasons,
       subWindows
     );
@@ -135,12 +167,14 @@ final class Window {
     }
   }
 
-  private static ServiceStats serviceStats(@Nullable ServiceOps o) {
+  // A service may have had operations but no connection activity in the window, or vice versa.
+  private static ServiceStats serviceStats(ServiceType type, @Nullable ServiceOps o, @Nullable ServiceConns c) {
     return new ServiceStats(
       o == null ? 0 : o.ops,
       o == null ? Collections.emptyMap() : sortedByCount(o.errors),
       o == null || o.client == null ? null : o.client.toLatency(),
-      o == null || o.server == null ? null : o.server.toLatency()
+      o == null || o.server == null ? null : o.server.toLatency(),
+      (c == null ? ServiceConns.NONE : c).toConnections(type)
     );
   }
 
@@ -151,6 +185,70 @@ final class Window {
     Map<String, Long> result = new LinkedHashMap<>();
     sorted.forEach(e -> result.put(e.getKey(), e.getValue()));
     return result;
+  }
+
+  static final class ServiceConns {
+    static final ServiceConns NONE = new ServiceConns(0, new long[ConnectionFailure.all().length], 0, 0, 0);
+
+    final long ok;
+    // Indexed by ConnectionFailure ordinal.  Never modified after construction.
+    final long[] failures;
+    // Established connections that ended in a way the SDK didn't plan.
+    final long unexpected;
+    // Established connections the SDK closed, including idle ones.
+    final long closed;
+    final long closedIdle;
+
+    ServiceConns(long ok, long[] failures, long unexpected, long closed, long closedIdle) {
+      this.ok = ok;
+      this.failures = failures;
+      this.unexpected = unexpected;
+      this.closed = closed;
+      this.closedIdle = closedIdle;
+    }
+
+    boolean hasActivity() {
+      if (ok != 0 || unexpected != 0 || closed != 0 || closedIdle != 0) {
+        return true;
+      }
+      for (long f : failures) {
+        if (f != 0) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    static ServiceConns merge(List<ServiceConns> list) {
+      long ok = 0;
+      long[] failures = new long[ConnectionFailure.all().length];
+      long unexpected = 0;
+      long closed = 0;
+      long closedIdle = 0;
+      for (ServiceConns c : list) {
+        ok += c.ok;
+        for (int i = 0; i < failures.length; i++) {
+          failures[i] += c.failures[i];
+        }
+        unexpected += c.unexpected;
+        closed += c.closed;
+        closedIdle += c.closedIdle;
+      }
+      return new ServiceConns(ok, failures, unexpected, closed, closedIdle);
+    }
+
+    Connections toConnections(ServiceType type) {
+      Map<String, Long> byName = new HashMap<>();
+      for (ConnectionFailure f : ConnectionFailure.all()) {
+        long n = failures[f.ordinal()];
+        if (n != 0) {
+          byName.put(f.name(), n);
+        }
+      }
+      // Idle closes only apply to the pooled HTTP services; KV connections are long-lived.
+      Long idle = type == ServiceType.KV ? null : closedIdle;
+      return new Connections(ok, sortedByCount(byName), unexpected, closed, idle);
+    }
   }
 
   static final class LatencyData {
