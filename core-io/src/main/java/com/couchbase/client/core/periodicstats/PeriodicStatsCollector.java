@@ -1,0 +1,300 @@
+/*
+ * Copyright (c) 2026 Couchbase, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.couchbase.client.core.periodicstats;
+
+import com.couchbase.client.core.CoreContext;
+import com.couchbase.client.core.annotation.Stability;
+import com.couchbase.client.core.cnc.EventBus;
+import com.couchbase.client.core.cnc.events.metrics.PeriodicStatsEvent;
+import com.couchbase.client.core.env.PeriodicStatsConfig;
+import com.couchbase.client.core.msg.Request;
+import com.couchbase.client.core.msg.RequestContext;
+import com.couchbase.client.core.service.ServiceType;
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import reactor.core.Disposable;
+import reactor.core.scheduler.Scheduler;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReferenceArray;
+
+import static java.util.Objects.requireNonNull;
+
+// One per Core.
+//
+// A repeating task ("tick") runs at the end of each sub-window on the SDK's scheduler.  Each tick harvests the
+// sub-window's data, and every Nth tick completes the interval: merges its sub-windows and publishes the result.
+//
+// The first tick is delayed until a round time (e.g. the next whole minute for a 5m interval with 5 sub-windows),
+// so that windows line up with the clock and are easy to read in logs.  After that the task repeats at a fixed rate.
+// The first interval is therefore usually partial, as is the last one, produced by stop().
+@Stability.Internal
+public class PeriodicStatsCollector {
+  private static final Logger logger = LoggerFactory.getLogger(PeriodicStatsCollector.class);
+  private static final ServiceType[] SERVICE_TYPES = ServiceType.values();
+  private static final PeriodicStatsCollector DISABLED = new PeriodicStatsCollector();
+
+  private final PeriodicStatsConfig config;
+  private final @Nullable EventBus eventBus;
+  private final @Nullable Scheduler scheduler;
+  private final boolean enabled;
+
+  // Indexed by ServiceType ordinal.  Created on a service's first operation, so unused services cost nothing.
+  private final AtomicReferenceArray<@Nullable ServiceOperationRecorder> operations = new AtomicReferenceArray<>(SERVICE_TYPES.length);
+
+  // All guarded by `this`.
+  private boolean started;
+  private boolean stopped;
+  private @Nullable CoreContext coreContext;
+  private @Nullable Disposable task;
+  private final List<Window> subWindows = new ArrayList<>();
+  private Instant windowStart = Instant.EPOCH;
+  private int ticksUntilIntervalEnd;
+  private long nextTickDueNanos;
+  // Largest scheduling lag seen by the tick in the current sub-window.
+  private long schedLagMaxNanos;
+  private long subWindowNanos;
+
+  public PeriodicStatsCollector(PeriodicStatsConfig config, EventBus eventBus, Scheduler scheduler) {
+    this.config = requireNonNull(config);
+    this.eventBus = requireNonNull(eventBus);
+    this.scheduler = requireNonNull(scheduler);
+    this.enabled = config.mode() != PeriodicStatsConfig.Mode.DISABLED;
+  }
+
+  private PeriodicStatsCollector() {
+    this.config = new PeriodicStatsConfig.Builder().mode(PeriodicStatsConfig.Mode.DISABLED).build();
+    this.eventBus = null;
+    this.scheduler = null;
+    this.enabled = false;
+  }
+
+  public static PeriodicStatsCollector disabled() {
+    return DISABLED;
+  }
+
+  public boolean enabled() {
+    return enabled;
+  }
+
+  // Hot path: once per attempt (one send to the server), from any thread.  Must be cheap, and must not throw.
+  // From RequestContext.closeAttempt: a retry, or the request completing.
+  // latencyNanos: send to response (or to the close, if no response).  serverMicros: server-reported, or 0 if none.
+  public void recordAttempt(Request<?> request, long latencyNanos, long serverMicros) {
+    if (!enabled) {
+      return;
+    }
+    ServiceType type = request.serviceTypeOrNull();
+    if (type == null) {
+      return; // Virtual service (transactions): not shown.
+    }
+    try {
+      operationRecorder(type).record(TimeUnit.NANOSECONDS.toMicros(latencyNanos), serverMicros);
+    } catch (RuntimeException e) {
+      logger.debug("Failed to record attempt for periodic stats", e);
+    }
+  }
+
+  // An error the user sees: once per request, with no attempt or latency (those are counted per attempt).
+  // From RequestContext.logicallyComplete, where the user-visible error is known: e.g. a KV error status only becomes
+  // an exception after the request has succeeded.
+  public void recordError(Request<?> request, Throwable err) {
+    if (!enabled) {
+      return;
+    }
+    ServiceType type = request.serviceTypeOrNull();
+    if (type == null) {
+      return;
+    }
+    try {
+      String errorName = errorName(type, err);
+      if (errorName != null) {
+        operationRecorder(type).recordError(errorName);
+      }
+    } catch (RuntimeException e) {
+      logger.debug("Failed to record error for periodic stats", e);
+    }
+  }
+
+  // Once per request, when it completes (BaseRequest succeed/fail/cancel), after completing its future: its final
+  // attempt (see RequestContext.requestCompleted).
+  // Hot path, usually on an IO thread: one critical section.
+  public void recordCompletion(Request<?> request) {
+    if (!enabled) {
+      return;
+    }
+    ServiceType type = request.serviceTypeOrNull();
+    if (type == null) {
+      return; // Virtual service (transactions): not shown.
+    }
+    try {
+      RequestContext ctx = request.context();
+      long attemptNanos = ctx.completedAttemptNanos();
+      operationRecorder(type).recordCompletion(
+        attemptNanos < 0 ? -1 : TimeUnit.NANOSECONDS.toMicros(attemptNanos),
+        ctx.completedAttemptServerMicros());
+    } catch (RuntimeException e) {
+      logger.debug("Failed to record request completion for periodic stats", e);
+    }
+  }
+
+  // Null if the error isn't counted.
+  private static @Nullable String errorName(ServiceType type, Throwable err) {
+    ErrorNames.Info info = ErrorNames.info(err);
+    return type == ServiceType.KV && info.controlFlow ? null : info.name;
+  }
+
+  private ServiceOperationRecorder operationRecorder(ServiceType type) {
+    int index = type.ordinal();
+    ServiceOperationRecorder recorder = operations.get(index);
+    if (recorder == null) {
+      // Only KV reports server durations.
+      operations.compareAndSet(index, null, new ServiceOperationRecorder(type == ServiceType.KV));
+      recorder = operations.get(index);
+    }
+    return requireNonNull(recorder);
+  }
+
+  public synchronized void start(CoreContext coreContext) {
+    if (!enabled() || started) {
+      return;
+    }
+    started = true;
+    this.coreContext = requireNonNull(coreContext);
+
+    int numSubWindows = Math.max(1, config.subWindows());
+    long subWindowMillis = Math.max(1, config.interval().toMillis() / numSubWindows);
+    long intervalMillis = subWindowMillis * numSubWindows;
+
+    // Work out which sub-window of a clock-aligned interval we're in, and when it ends.
+    long nowMillis = System.currentTimeMillis();
+    long intervalStartMillis = nowMillis - Math.floorMod(nowMillis, intervalMillis);
+    int subWindowIndex = (int) ((nowMillis - intervalStartMillis) / subWindowMillis);
+    long firstTickMillis = intervalStartMillis + (subWindowIndex + 1) * subWindowMillis;
+    long initialDelayMillis = firstTickMillis - nowMillis;
+
+    windowStart = Instant.ofEpochMilli(nowMillis);
+    ticksUntilIntervalEnd = numSubWindows - subWindowIndex;
+    subWindowNanos = TimeUnit.MILLISECONDS.toNanos(subWindowMillis);
+    nextTickDueNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(initialDelayMillis);
+
+    try {
+      task = requireNonNull(scheduler).schedulePeriodically(this::tick, initialDelayMillis, subWindowMillis, TimeUnit.MILLISECONDS);
+    } catch (RuntimeException e) {
+      logger.warn("Failed to start periodic stats collection; periodic stats will not be available", e);
+    }
+  }
+
+  // Cancels the repeating task, then completes the final partial interval, so stats up to shutdown are not lost.
+  public synchronized void stop() {
+    if (!started || stopped) {
+      return;
+    }
+    stopped = true;
+    if (task != null) {
+      task.dispose();
+    }
+    try {
+      Instant now = Instant.now();
+      if (now.isAfter(windowStart)) {
+        subWindows.add(harvest(windowStart, now));
+      }
+      completeInterval();
+    } catch (Throwable t) {
+      logger.warn("Failed to complete final periodic stats interval", t);
+    }
+  }
+
+  // Must not throw: an exception escaping a periodic task would silently cancel all future runs.
+  private void tick() {
+    try {
+      tickInternal();
+    } catch (Throwable t) {
+      logger.warn("Periodic stats collection failed for this sub-window; will try again next sub-window", t);
+    }
+  }
+
+  private synchronized void tickInternal() {
+    if (stopped) {
+      return;
+    }
+
+    recordSchedLag(System.nanoTime() - nextTickDueNanos);
+    nextTickDueNanos += subWindowNanos;
+
+    Instant now = Instant.now();
+    subWindows.add(harvest(windowStart, now));
+    windowStart = now;
+
+    ticksUntilIntervalEnd--;
+    if (ticksUntilIntervalEnd <= 0) {
+      completeInterval();
+      ticksUntilIntervalEnd = Math.max(1, config.subWindows());
+    }
+  }
+
+  // How late a scheduled task ran compared to when it was due.  A large value suggests GC pauses or blocked SDK threads.
+  // Called with `this` held.
+  private void recordSchedLag(long lagNanos) {
+    schedLagMaxNanos = Math.max(schedLagMaxNanos, lagNanos);
+  }
+
+  // Called with `this` held.
+  private Window harvest(Instant start, Instant end) {
+    Duration schedLag = Duration.ofNanos(schedLagMaxNanos);
+    schedLagMaxNanos = 0;
+    Map<ServiceType, Window.ServiceOps> ops = new EnumMap<>(ServiceType.class);
+    for (int i = 0; i < SERVICE_TYPES.length; i++) {
+      ServiceOperationRecorder recorder = operations.get(i);
+      Window.ServiceOps harvested = recorder == null ? null : recorder.harvest();
+      if (harvested != null) {
+        ops.put(SERVICE_TYPES[i], harvested);
+      }
+    }
+    return new Window(start, end, schedLag, ops);
+  }
+
+  // Called with `this` held.
+  private void completeInterval() {
+    if (subWindows.isEmpty()) {
+      return;
+    }
+    try {
+      List<PeriodicStatsSnapshot> subSnapshots = new ArrayList<>();
+      if (config.breakdownEnabled() && subWindows.size() > 1) {
+        for (Window w : subWindows) {
+          subSnapshots.add(w.toSnapshot(Collections.emptyList(), Collections.emptyList()));
+        }
+      }
+      Window merged = Window.merge(subWindows);
+      PeriodicStatsResult result = new PeriodicStatsResult(merged.toSnapshot(Collections.emptyList(), subSnapshots));
+
+      boolean logged = config.mode() == PeriodicStatsConfig.Mode.LOG;
+      requireNonNull(eventBus).publish(new PeriodicStatsEvent(requireNonNull(coreContext), result, logged));
+    } finally {
+      subWindows.clear();
+    }
+  }
+}

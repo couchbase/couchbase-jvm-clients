@@ -22,6 +22,7 @@ import com.couchbase.client.core.cnc.tracing.ThresholdLoggingTracer;
 import com.couchbase.client.core.msg.BaseRequest;
 import com.couchbase.client.core.retry.BestEffortRetryStrategy;
 import com.couchbase.client.core.service.ServiceType;
+import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.util.NoSuchElementException;
@@ -41,6 +42,11 @@ public class CoreTransactionRequest extends BaseRequest<CoreTransactionResponse>
     throw new NoSuchElementException(
       getClass().getSimpleName() + " is for a virtual service, and does not have a service type." +
         " Should have called `serviceTracingId()` instead of `serviceType()`.");
+  }
+
+  @Override
+  public @Nullable ServiceType serviceTypeOrNull() {
+    return null;
   }
 
   @Override
