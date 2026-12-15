@@ -161,6 +161,9 @@ public class PeriodicStatsCollector {
   // An error the user sees: once per request, with no attempt or latency (those are counted per attempt).
   // From RequestContext.logicallyComplete, where the user-visible error is known: e.g. a KV error status only becomes
   // an exception after the request has succeeded.
+  // Also from BaseChunkResponseParser, for a streaming response that failed after the request had already succeeded
+  // at its first response (e.g. a server error in the rows, or the connection closed mid-stream); the caller ensures
+  // at most one per request.
   public void recordError(Request<?> request, Throwable err) {
     if (!enabled || request.housekeeping()) {
       return;
