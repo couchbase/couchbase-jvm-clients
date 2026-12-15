@@ -130,6 +130,74 @@ public class RequestContext extends CoreContext {
    */
   private volatile Duration lastRetryDuration;
 
+  // Periodic stats phase timings: where this request's time went, summed over all its attempts.
+  // `phase` packs the current phase (top bits) with when it started, in nanos since request.createdAt() (low bits).
+  // 0 = SDK since creation.  Each transition adds the elapsed time to the phase it left.
+  // Transitions only happen from expected phases, so late events (e.g. an orphan response) are ignored once DONE.
+  @Stability.Internal
+  public enum Phase {
+    // Until sent to the endpoint, and response handling.
+    SDK,
+    // Waiting for a new pooled (HTTP) connection to be created.
+    CONN,
+    // Sent to the endpoint until the handler's write starts: the IO-thread queue, plus the KV encode.
+    // grahamp: The latter is for performance: it's technically inaccurate, but the encode should be very quick, and it saves a timestamp fetch.
+    IO_WAIT,
+    // Snappy compression of the request, or decompression of the response (KV).
+    COMPRESS,
+    // Handler's write until the write future completes (bytes handed to the OS).
+    OUTBOUND,
+    // Written until the response arrives (network, server, inbound IO).
+    NETWORK,
+    // Retry decided until sent into the Core again.
+    RETRY_WAIT,
+    DONE;
+
+    private static final Phase[] VALUES = values();
+
+    private int bit() {
+      return 1 << ordinal();
+    }
+
+    // The phases this one can be entered from.  Anything else is a late or out-of-order event, and ignored.
+    private int fromMask() {
+      switch (this) {
+        // The handler's write starting, or a retry sent into the Core again.
+        // Response received is separate, see dispatchLatency.
+        case SDK: return IO_WAIT.bit() | COMPRESS.bit() | RETRY_WAIT.bit();
+        // RETRY_WAIT for resends that skip the Core (KV collection ID lookup).
+        case CONN: return SDK.bit();
+        case IO_WAIT: return SDK.bit() | CONN.bit() | RETRY_WAIT.bit();
+        // IO_WAIT: the KV handler's write doesn't stamp SDK before encoding.
+        case COMPRESS: return SDK.bit() | IO_WAIT.bit();
+        // SDK as normal.  IO_WAIT/RETRY_WAIT in case a write skips the stamps before it.  COMPRESS if it threw.
+        case OUTBOUND: return SDK.bit() | IO_WAIT.bit() | COMPRESS.bit() | RETRY_WAIT.bit();
+        case NETWORK: return OUTBOUND.bit();
+        case RETRY_WAIT: return SDK.bit() | CONN.bit() | IO_WAIT.bit() | COMPRESS.bit() | OUTBOUND.bit() | NETWORK.bit();
+        // Idempotent.
+        case DONE: return ~DONE.bit();
+        default: throw new IllegalArgumentException("Unexpected phase " + this);
+      }
+    }
+  }
+
+  private static final int PHASE_SHIFT = 60;
+  private static final long PHASE_OFFSET_MASK = (1L << PHASE_SHIFT) - 1;
+
+  // Intentionally plain fields and non-thread-safe, for performance reasons.
+  // After the request is sent into the Core, its phase transitions are causally ordered (through
+  // the IO thread's task queue, and the response), so are effectively single-writer.  The exceptions (e.g. a timeout
+  // racing a response) can at worst misattribute a little time, which periodic stats accept as a
+  // trade-off for not drastically reducing performance.
+  private long phase;
+  private long phaseSdkNanos;
+  private long phaseConnNanos;
+  private long phaseIoWaitNanos;
+  private long phaseCompressNanos;
+  private long phaseOutboundNanos;
+  private long phaseNetworkNanos;
+  private long phaseRetryWaitNanos;
+
   // Periodic stats: the attempt (one send to the server) in flight, if any.  Opened when the handler writes the
   // request, stamped with its latency when the response arrives, and closed (counted) by a retry or by the request
   // completing.  Intentionally plain fields, for performance: a timeout completing the request while the IO thread
@@ -146,6 +214,8 @@ public class RequestContext extends CoreContext {
 
   // The collector, if enabled: looked up once per request rather than on each event.
   private final @Nullable PeriodicStatsCollector periodicStats;
+  // request.createdAt(), cached: phase transitions need it, and `request` is an interface.  0 if not enabled.
+  private final long createdAtNanos;
 
   @Stability.Internal
   public RequestContext(CoreContext ctx, final Request<? extends Response> request) {
@@ -172,6 +242,8 @@ public class RequestContext extends CoreContext {
       // Mocked cores in tests.
     }
     this.periodicStats = stats;
+    // Set before this context is constructed (BaseRequest).
+    this.createdAtNanos = stats != null ? request.createdAt() : 0;
   }
 
   /**
@@ -191,8 +263,16 @@ public class RequestContext extends CoreContext {
    */
   @Stability.Internal
   public RequestContext dispatchLatency(long dispatchLatency) {
+    return dispatchLatency(dispatchLatency, 0);
+  }
+
+  // nowNanos: System.nanoTime() when the response arrived, if the caller has it, else 0.
+  @Stability.Internal
+  public RequestContext dispatchLatency(long dispatchLatency, long nowNanos) {
     this.dispatchLatency = dispatchLatency;
     this.totalDispatchLatency.addAndGet(dispatchLatency);
+    // Not from RETRY_WAIT: a late response must not end a retry wait.
+    enterPhase(Phase.SDK, Phase.OUTBOUND.bit() | Phase.NETWORK.bit(), nowNanos);
     if (attemptOpen) {
       attemptLatencyNanos = dispatchLatency;
     }
@@ -255,6 +335,7 @@ public class RequestContext extends CoreContext {
   @Stability.Internal
   public RequestContext logicallyComplete(@Nullable Throwable err) {
     this.logicallyCompletedAt = System.nanoTime();
+    enterPhase(Phase.DONE);
 
     endSpan(err);
 
@@ -336,13 +417,79 @@ public class RequestContext extends CoreContext {
     return logicallyCompletedAt - createdAt;
   }
 
+  // Phase transitions, see `phase`.
+  // SDK -> CONN: PooledService.connectReservedEndpoint.  CONN -> IO_WAIT/RETRY_WAIT once connected or failed.
+  // SDK -> IO_WAIT: BaseEndpoint.send, before writeAndFlush.
+  // IO_WAIT -> SDK: top of the handler's write(), on the event loop.
+  // SDK -> COMPRESS -> SDK: around Snappy compression in encode, and decoding a Snappy response.
+  // SDK -> OUTBOUND: the handler's write(), after encoding.
+  // OUTBOUND -> NETWORK: the write future's listener, on success.
+  // OUTBOUND/NETWORK -> SDK: response received (dispatchLatency).
+  // -> RETRY_WAIT: incrementRetryAttempts.  RETRY_WAIT -> SDK: Core.send.
+  // -> DONE: the request completes.
+  @Stability.Internal
+  public void enterPhase(Phase to) {
+    enterPhase(to, to.fromMask(), 0);
+  }
+
+  // nowNanos: System.nanoTime(), if the caller already has it, else 0.
+  @Stability.Internal
+  public void enterPhase(Phase to, long nowNanos) {
+    enterPhase(to, to.fromMask(), nowNanos);
+  }
+
+  private void enterPhase(Phase to, int fromMask, long nowNanos) {
+    if (periodicStats == null) {
+      return;
+    }
+    long current = phase;
+    if ((fromMask & (1 << (int) (current >>> PHASE_SHIFT))) == 0) {
+      return;
+    }
+    long offset = Math.max(0, (nowNanos != 0 ? nowNanos : System.nanoTime()) - createdAtNanos);
+    phase = ((long) to.ordinal() << PHASE_SHIFT) | (offset & PHASE_OFFSET_MASK);
+    long elapsed = offset - (current & PHASE_OFFSET_MASK);
+    if (elapsed > 0) {
+      addPhaseNanos(Phase.VALUES[(int) (current >>> PHASE_SHIFT)], elapsed);
+    }
+  }
+
+  private void addPhaseNanos(Phase phase, long nanos) {
+    switch (phase) {
+      case SDK: phaseSdkNanos += nanos; break;
+      case CONN: phaseConnNanos += nanos; break;
+      case IO_WAIT: phaseIoWaitNanos += nanos; break;
+      case COMPRESS: phaseCompressNanos += nanos; break;
+      case OUTBOUND: phaseOutboundNanos += nanos; break;
+      case NETWORK: phaseNetworkNanos += nanos; break;
+      case RETRY_WAIT: phaseRetryWaitNanos += nanos; break;
+      default: break;
+    }
+  }
+
+  // Phase totals.  Final once the request has completed.
+  @Stability.Internal
+  public long phaseNanos(Phase phase) {
+    switch (phase) {
+      case SDK: return phaseSdkNanos;
+      case CONN: return phaseConnNanos;
+      case IO_WAIT: return phaseIoWaitNanos;
+      case COMPRESS: return phaseCompressNanos;
+      case OUTBOUND: return phaseOutboundNanos;
+      case NETWORK: return phaseNetworkNanos;
+      case RETRY_WAIT: return phaseRetryWaitNanos;
+      default: throw new IllegalArgumentException("Unexpected phase " + phase);
+    }
+  }
+
   // The handler is about to write the request (after encoding).  startNanos: System.nanoTime().
   @Stability.Internal
   public void writeStarted(long startNanos) {
+    enterPhase(Phase.OUTBOUND, startNanos);
     attemptStarted(startNanos);
   }
 
-  // As writeStarted.
+  // As writeStarted, for handlers that don't track phases.
   @Stability.Internal
   public void attemptStarted(long startNanos) {
     if (periodicStats == null) {
@@ -356,11 +503,12 @@ public class RequestContext extends CoreContext {
   }
 
   // The request has completed (BaseRequest succeed/fail/cancel), before completing its future.  Closes the final
-  // attempt; PeriodicStatsCollector.recordCompletion records it, once the future is complete.
+  // attempt and the phases; PeriodicStatsCollector.recordCompletion records both, once the future is complete.
   // nowNanos: System.nanoTime(), or 0.
   @Stability.Internal
   public void requestCompleted(long nowNanos) {
     completedAttemptNanos = closeAttemptNanos(nowNanos);
+    enterPhase(Phase.DONE, nowNanos);
   }
 
   // The collector, if periodic stats are enabled.
@@ -420,6 +568,7 @@ public class RequestContext extends CoreContext {
     retryAttempts.incrementAndGet();
     this.lastRetryDuration = lastRetryDuration;
     closeAttempt();
+    enterPhase(Phase.RETRY_WAIT);
     if (periodicStats != null) {
       periodicStats.recordRetry(reason);
     }
