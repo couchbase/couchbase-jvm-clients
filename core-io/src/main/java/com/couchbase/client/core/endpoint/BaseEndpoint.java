@@ -85,7 +85,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -336,11 +335,12 @@ public abstract class BaseEndpoint implements Endpoint {
 
     final EndpointContext endpointContext = this.endpointContext.get();
 
-    final AtomicLong attemptStart = new AtomicLong();
-    // The channel of the current attempt; this.channel is only set once an attempt connects.
-    final AtomicReference<@Nullable Channel> attemptChannel = new AtomicReference<>();
+    final AtomicInteger attemptCount = new AtomicInteger();
+    final AtomicReference<ConnectAttempt> currentAttempt = new AtomicReference<>(new ConnectAttempt(0));
     Mono
       .defer((Supplier<Mono<Channel>>) () -> {
+        ConnectAttempt attempt = new ConnectAttempt(attemptCount.incrementAndGet());
+        currentAttempt.set(attempt);
         CoreEnvironment env = endpointContext.environment();
 
         long connectTimeoutMs = env
@@ -419,9 +419,8 @@ public abstract class BaseEndpoint implements Endpoint {
         }
 
         state.transition(EndpointState.CONNECTING);
-        attemptStart.set(System.nanoTime());
         ChannelFuture connectFuture = channelBootstrap.connect();
-        attemptChannel.set(connectFuture.channel());
+        attempt.channel(connectFuture.channel());
         return channelFutureIntoMono(connectFuture)
           // Netty completes this "connect" future immediately _prior_ to calling channelActive.
           // Publishing on a different scheduler ensures any writes triggered by "connect"
@@ -438,9 +437,9 @@ public abstract class BaseEndpoint implements Endpoint {
         if (disconnect.get()) {
           endpointContext.environment().eventBus().publish(
             new EndpointConnectionAbortedEvent(
-              Duration.ofNanos(System.nanoTime() - attemptStart.get()),
+              currentAttempt.get().elapsed(),
               endpointContext,
-              ConnectTimings.toMap(attemptChannel.get()))
+              ConnectTimings.toMap(currentAttempt.get().channel()))
           );
           return Mono.empty();
         } else {
@@ -451,7 +450,7 @@ public abstract class BaseEndpoint implements Endpoint {
         .any()
         .exponentialBackoff(Duration.ofMillis(32), Duration.ofMillis(4096))
         .retryMax(Long.MAX_VALUE)
-        .doOnRetry(retryContext -> publishConnectFailed(endpointContext, attemptStart, retryContext))
+        .doOnRetry(retryContext -> publishConnectFailed(endpointContext, currentAttempt.get(), retryContext))
         .toReactorRetry()
       )
       // A connect attempt can fail just as the connect timeout fires (Netty's connect timeout, and the KV handshake
@@ -467,7 +466,7 @@ public abstract class BaseEndpoint implements Endpoint {
           if (disconnect.get()) {
             this.channel = null;
             endpointContext.environment().eventBus().publish(new EndpointConnectionIgnoredEvent(
-              Duration.ofNanos(now - attemptStart.get()),
+              currentAttempt.get().elapsed(),
               endpointContext,
               ConnectTimings.toMap(channel)
             ));
@@ -476,24 +475,10 @@ public abstract class BaseEndpoint implements Endpoint {
             this.lastConnectAttemptFailure = null;
             this.channel = channel;
 
-            Optional<HostAndPort> localSocket = Optional.empty();
-            if (channel.localAddress() instanceof InetSocketAddress) {
-              // it will always be an inet socket address, but to safeguard for testing mocks...
-              InetSocketAddress so = (InetSocketAddress) channel.localAddress();
-              localSocket = Optional.of(new HostAndPort(so.getHostString(), so.getPort()));
-            }
-
-            EndpointContext newContext = new EndpointContext(
-              endpointContext,
-              endpointContext.remoteSocket(),
-              endpointContext.circuitBreaker(),
-              endpointContext.serviceType(),
-              localSocket,
-              endpointContext.bucket(),
-              Optional.ofNullable(channel.attr(ChannelAttributes.CHANNEL_ID_KEY).get())
-            );
+            ConnectAttempt attempt = currentAttempt.get();
+            EndpointContext newContext = ConnectAttempt.withConnection(endpointContext, ConnectAttempt.localSocket(channel), channel);
             this.endpointContext.get().environment().eventBus().publish(new EndpointConnectedEvent(
-              Duration.ofNanos(now - attemptStart.get()),
+              attempt.elapsed(),
               newContext,
               ConnectTimings.toMap(channel)
             ));
@@ -504,15 +489,15 @@ public abstract class BaseEndpoint implements Endpoint {
           }
         },
         error -> endpointContext.environment().eventBus().publish(
-          new UnexpectedEndpointConnectionFailedEvent(Duration.ofNanos(
-            System.nanoTime() - attemptStart.get()),
+          new UnexpectedEndpointConnectionFailedEvent(
+            currentAttempt.get().elapsed(),
             endpointContext,
             error)
         )
       );
   }
 
-  private void publishConnectFailed(EndpointContext endpointContext, AtomicLong attemptStart, RetryContext<Object> retryContext) {
+  private void publishConnectFailed(EndpointContext endpointContext, ConnectAttempt attempt, RetryContext<Object> retryContext) {
     Throwable ex = retryContext.exception();
 
     // We drop the severity for the BucketNotFoundException because it shows up when
@@ -525,7 +510,7 @@ public abstract class BaseEndpoint implements Endpoint {
 
     Duration duration = ex instanceof TimeoutException
       ? endpointContext.environment().timeoutConfig().connectTimeout()
-      : Duration.ofNanos(System.nanoTime() - attemptStart.get());
+      : attempt.elapsed();
 
     ex = trimNettyFromStackTrace(annotateConnectException(ex));
     lastConnectAttemptFailure = ex;
