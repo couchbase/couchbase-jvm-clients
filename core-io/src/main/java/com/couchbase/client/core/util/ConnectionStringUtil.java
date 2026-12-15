@@ -28,9 +28,11 @@ import com.couchbase.client.core.env.SeedNode;
 import com.couchbase.client.core.error.InvalidArgumentException;
 import com.couchbase.client.core.util.ConnectionString.PortType;
 import com.couchbase.client.core.util.ConnectionString.UnresolvedSocket;
+import org.jspecify.annotations.Nullable;
 
 import javax.naming.NameNotFoundException;
 import javax.naming.NamingException;
+import java.io.IOException;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -40,9 +42,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 import static com.couchbase.client.core.logging.RedactableArgument.redactSystem;
+import static com.couchbase.client.core.util.CbCollections.listOf;
+import static com.couchbase.client.core.util.CbCollections.transform;
 import static com.couchbase.client.core.util.ConnectionString.PortType.KV;
 import static com.couchbase.client.core.util.ConnectionString.PortType.MANAGER;
 import static com.couchbase.client.core.util.ConnectionString.PortType.PROTOSTELLAR;
@@ -67,49 +72,43 @@ public class ConnectionStringUtil {
    * @param connectionString the connection string in its encoded form.
    * @param dnsSrvEnabled true if dns srv is enabled.
    * @param tlsEnabled true if tls is enabled.
+   * @param onDnsSrvFound called if the DNS SRV lookup found records.
    * @return a set of seed nodes populated.
    */
   public static Set<SeedNode> seedNodesFromConnectionString(final ConnectionString connectionString, final boolean dnsSrvEnabled,
-                                                            final boolean tlsEnabled, final EventBus eventBus) {
+                                                            final boolean tlsEnabled, final EventBus eventBus,
+                                                            final Runnable onDnsSrvFound) {
     if (dnsSrvEnabled && connectionString.isValidDnsSrv()) {
-      String srvHostname = stripDnsSrvPrefix(connectionString.hosts().get(0).host());
+      String connectionStringHostname = connectionString.hosts().get(0).host();
+      String srvHostname = stripDnsSrvPrefix(connectionStringHostname);
       NanoTimestamp start = NanoTimestamp.now();
       try {
-        final List<String> foundNodes = fromDnsSrvOrThrowIfTlsRequired(srvHostname, tlsEnabled);
+        final List<HostAndPort> foundNodes = fromDnsSrvWithPortsOrThrowIfTlsRequired(srvHostname, tlsEnabled);
         if (foundNodes.isEmpty()) {
           throw new IllegalStateException("The loaded DNS SRV list from " + srvHostname + " is empty!");
         }
         Duration took = start.elapsed();
-        eventBus.publish(new DnsSrvRecordsLoadedEvent(took, foundNodes));
-        return foundNodes.stream().map(SeedNode::create).collect(Collectors.toSet());
+        eventBus.publish(new DnsSrvRecordsLoadedEvent(took, connectionStringHostname, srvRecordName(srvHostname, tlsEnabled), foundNodes));
+        onDnsSrvFound.run();
+        // The SRV record ports are logged, but not (yet) used.
+        return foundNodes.stream().map(it -> SeedNode.create(it.host())).collect(Collectors.toSet());
 
       } catch (InvalidArgumentException t) {
         throw t;
 
       } catch (Throwable t) {
         Duration took = start.elapsed();
-        if (t instanceof NameNotFoundException) {
-          eventBus.publish(new DnsSrvLookupFailedEvent(
-              Event.Severity.INFO,
-              took,
-              null,
-              DnsSrvLookupFailedEvent.Reason.NAME_NOT_FOUND)
-          );
-        } else if (t.getCause() instanceof SocketTimeoutException) {
-          eventBus.publish(new DnsSrvLookupFailedEvent(
-              Event.Severity.INFO,
-              took,
-              null,
-              DnsSrvLookupFailedEvent.Reason.TIMED_OUT)
-          );
-        } else {
-          eventBus.publish(new DnsSrvLookupFailedEvent(
-              Event.Severity.WARN,
-              took,
-              t,
-              DnsSrvLookupFailedEvent.Reason.OTHER
-          ));
-        }
+        DnsSrvLookupFailedEvent.Reason reason = dnsSrvFailureReason(t);
+        String evidence = dnsSrvEvidence(connectionString, connectionStringHostname);
+        eventBus.publish(new DnsSrvLookupFailedEvent(
+            evidence == null ? Event.Severity.INFO : Event.Severity.WARN,
+            took,
+            reason == DnsSrvLookupFailedEvent.Reason.OTHER ? t : null,
+            reason,
+            connectionStringHostname,
+            dnsSrvRecordNamesTried(srvHostname, tlsEnabled, reason),
+            evidence
+        ));
         return populateSeedsFromConnectionString(connectionString);
       }
     } else {
@@ -129,6 +128,51 @@ public class ConnectionStringUtil {
       return hostname.substring(DnsSrv.DEFAULT_DNS_SECURE_SERVICE.length());
     }
     return hostname;
+  }
+
+  // The record name looked up first by fromDnsSrvOrThrowIfTlsRequired.  It is also the only one that can be found:
+  // without TLS, finding only the secure record throws InvalidArgumentException.
+  @Stability.Internal
+  public static String srvRecordName(String hostname, boolean tlsEnabled) {
+    return (tlsEnabled ? DnsSrv.DEFAULT_DNS_SECURE_SERVICE : DnsSrv.DEFAULT_DNS_SERVICE) + hostname;
+  }
+
+  // The record names fromDnsSrvOrThrowIfTlsRequired looked up, given how it failed.
+  @Stability.Internal
+  public static List<String> dnsSrvRecordNamesTried(String hostname, boolean tlsEnabled, DnsSrvLookupFailedEvent.Reason reason) {
+    // Without TLS, the secure record is also looked up after the insecure one is not found.  Any failure of that
+    // second lookup is reported as NAME_NOT_FOUND.
+    return reason == DnsSrvLookupFailedEvent.Reason.NAME_NOT_FOUND && !tlsEnabled
+      ? listOf(srvRecordName(hostname, false), srvRecordName(hostname, true))
+      : listOf(srvRecordName(hostname, tlsEnabled));
+  }
+
+  @Stability.Internal
+  public static DnsSrvLookupFailedEvent.Reason dnsSrvFailureReason(Throwable t) {
+    if (t instanceof NameNotFoundException) {
+      return DnsSrvLookupFailedEvent.Reason.NAME_NOT_FOUND;
+    }
+    for (Throwable c = t; c != null; c = c.getCause()) {
+      // dnsjava reports a timeout as a plain IOException, so its message is the only way to tell.
+      if (c instanceof SocketTimeoutException
+        || c instanceof TimeoutException
+        || (c instanceof IOException && c.getMessage() != null && c.getMessage().startsWith("Timed out"))) {
+        return DnsSrvLookupFailedEvent.Reason.TIMED_OUT;
+      }
+    }
+    return DnsSrvLookupFailedEvent.Reason.OTHER;
+  }
+
+  // Evidence that the user intended DNS SRV to be used (RFC 0087), as a sentence fragment, or null if none.
+  @Stability.Internal
+  public static @Nullable String dnsSrvEvidence(ConnectionString connectionString, String hostname) {
+    if (isCapella(connectionString)) {
+      return "This is a Capella hostname, which requires DNS SRV";
+    }
+    if (hostname.startsWith(DnsSrv.DEFAULT_DNS_SERVICE) || hostname.startsWith(DnsSrv.DEFAULT_DNS_SECURE_SERVICE)) {
+      return "The connection string gives the DNS SRV record name itself";
+    }
+    return null;
   }
 
   /**
@@ -272,16 +316,22 @@ public class ConnectionStringUtil {
 
   @Stability.Internal
   public static List<String> fromDnsSrvOrThrowIfTlsRequired(final String serviceName, boolean secure) throws NamingException {
+    return transform(fromDnsSrvWithPortsOrThrowIfTlsRequired(serviceName, secure), HostAndPort::host);
+  }
+
+  // As fromDnsSrvOrThrowIfTlsRequired, but keeps the port from each SRV record.
+  @Stability.Internal
+  public static List<HostAndPort> fromDnsSrvWithPortsOrThrowIfTlsRequired(final String serviceName, boolean secure) throws NamingException {
     final boolean full = false;
 
     // If the user enabled TLS, just return records for the secure protocol.
     if (secure) {
-      return DnsSrv.fromDnsSrv(serviceName, full, true);
+      return DnsSrv.fromDnsSrvWithPorts(serviceName, full, true);
     }
 
     try {
       // User didn't enable TLS, so try to return records for the insecure protocol.
-      return DnsSrv.fromDnsSrv(serviceName, full, false);
+      return DnsSrv.fromDnsSrvWithPorts(serviceName, full, false);
 
     } catch (NameNotFoundException errorFromFirstLookup) {
       // There's no DNS SRV record for the insecure protocol.

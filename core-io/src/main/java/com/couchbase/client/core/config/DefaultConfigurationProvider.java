@@ -18,6 +18,7 @@ package com.couchbase.client.core.config;
 
 import com.couchbase.client.core.Core;
 import com.couchbase.client.core.CoreContext;
+import com.couchbase.client.core.cnc.Event;
 import com.couchbase.client.core.cnc.EventBus;
 import com.couchbase.client.core.cnc.events.config.BucketConfigUpdatedEvent;
 import com.couchbase.client.core.cnc.events.config.BucketOpenRetriedEvent;
@@ -33,6 +34,7 @@ import com.couchbase.client.core.cnc.events.config.GlobalConfigUpdatedEvent;
 import com.couchbase.client.core.cnc.events.config.IndividualGlobalConfigLoadFailedEvent;
 import com.couchbase.client.core.cnc.events.config.SeedNodesUpdateFailedEvent;
 import com.couchbase.client.core.cnc.events.config.SeedNodesUpdatedEvent;
+import com.couchbase.client.core.cnc.events.core.DnsSrvLookupFailedEvent;
 import com.couchbase.client.core.config.loader.ClusterManagerBucketLoader;
 import com.couchbase.client.core.config.loader.GlobalLoader;
 import com.couchbase.client.core.config.loader.KeyValueBucketLoader;
@@ -47,6 +49,7 @@ import com.couchbase.client.core.error.BucketNotFoundDuringLoadException;
 import com.couchbase.client.core.error.BucketNotReadyDuringLoadException;
 import com.couchbase.client.core.error.ConfigException;
 import com.couchbase.client.core.error.CouchbaseException;
+import com.couchbase.client.core.error.InvalidArgumentException;
 import com.couchbase.client.core.error.NoAccessDuringConfigLoadException;
 import com.couchbase.client.core.error.RequestCanceledException;
 import com.couchbase.client.core.error.SeedNodeOutdatedException;
@@ -89,6 +92,7 @@ import reactor.util.retry.Retry;
 import javax.naming.NamingException;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -204,6 +208,8 @@ public class DefaultConfigurationProvider implements ConfigurationProvider {
   private final ConnectionString connectionString;
 
   private volatile NanoTimestamp lastDnsSrvLookup = NanoTimestamp.never();
+  // Whether a DNS SRV lookup has found records: evidence (RFC 0087) that a failed re-resolution matters.
+  private volatile boolean dnsSrvFoundBefore;
 
   private final Sinks.Many<TopologyPollingTrigger> topologyPollingTriggers = Sinks.many().multicast().onBackpressureBuffer(1);
   private final TopologyChangeNotificationBuffer topologyChangeNotificationBuffer = new TopologyChangeNotificationBuffer();
@@ -249,7 +255,8 @@ public class DefaultConfigurationProvider implements ConfigurationProvider {
           connectionString,
           env.ioConfig().dnsSrvEnabled(),
           env.securityConfig().tlsEnabled(),
-          env.eventBus()
+          env.eventBus(),
+          () -> dnsSrvFoundBefore = true
         );
         topologyParser = createTopologyParser(core.environment(), seedNodes);
         ignoreIfDone(setSeedNodes(seedNodes)).orThrow();
@@ -938,13 +945,44 @@ public class DefaultConfigurationProvider implements ConfigurationProvider {
       // DNS SRV lookups are blocking, so move it to its own thread for execution.
       Schedulers.boundedElastic().schedule(() -> {
         try {
-          List<String> foundNodes = performDnsSrvLookup(tlsEnabled);
+          String hostname = connectionString.hosts().get(0).host();
+          String srvHostname = ConnectionStringUtil.stripDnsSrvPrefix(hostname);
+          List<String> foundNodes;
+          try {
+            foundNodes = performDnsSrvLookup(tlsEnabled);
+          } catch (InvalidArgumentException e) {
+            throw e; // TLS required: not a lookup failure.
+          } catch (Exception e) {
+            DnsSrvLookupFailedEvent.Reason reason = ConnectionStringUtil.dnsSrvFailureReason(e);
+            String evidence = ConnectionStringUtil.dnsSrvEvidence(connectionString, hostname);
+            if (evidence == null && dnsSrvFoundBefore) {
+              evidence = "An earlier lookup found records, so DNS SRV is in use";
+            }
+            env.eventBus().publish(new DnsSrvRefreshAttemptFailedEvent(
+              evidence == null ? Event.Severity.INFO : Event.Severity.WARN,
+              started.elapsed(),
+              ctx,
+              e,
+              hostname,
+              ConnectionStringUtil.dnsSrvRecordNamesTried(srvHostname, tlsEnabled, reason),
+              reason,
+              evidence
+            ));
+            return;
+          }
 
           if (foundNodes.isEmpty()) {
             env.eventBus().publish(new DnsSrvRefreshAttemptFailedEvent(started.elapsed(),
               ctx, DnsSrvRefreshAttemptFailedEvent.Reason.NO_NEW_SEEDS_RETURNED, null));
             return;
           }
+
+          dnsSrvFoundBefore = true;
+          String recordName = ConnectionStringUtil.srvRecordName(srvHostname, tlsEnabled);
+          Set<String> currentHosts = currentSeedNodes().stream().map(SeedNode::address).collect(Collectors.toSet());
+          boolean differ = !currentHosts.equals(new HashSet<>(foundNodes));
+          env.eventBus().publish(new DnsSrvRefreshAttemptCompletedEvent(started.elapsed(), ctx, foundNodes,
+            hostname, recordName, differ));
 
           Set<SeedNode> seedNodes = foundNodes.stream().map(SeedNode::create).collect(Collectors.toSet());
 
@@ -959,8 +997,6 @@ public class DefaultConfigurationProvider implements ConfigurationProvider {
               proposeBucketConfig(bucketConfig.forceOverride());
             }
           }
-
-          env.eventBus().publish(new DnsSrvRefreshAttemptCompletedEvent(started.elapsed(), ctx, foundNodes));
         } catch (Exception e) {
           env.eventBus().publish(new DnsSrvRefreshAttemptFailedEvent(started.elapsed(),
             ctx, DnsSrvRefreshAttemptFailedEvent.Reason.OTHER, e));

@@ -54,6 +54,11 @@ public class DnsSrv {
    * @throws NameNotFoundException if there's no SRV record associated with serviceName
    */
   public static List<String> fromDnsSrv(final String serviceName, boolean full, boolean secure) throws NameNotFoundException {
+    return transform(fromDnsSrvWithPorts(serviceName, full, secure), HostAndPort::host);
+  }
+
+  // As fromDnsSrv, but keeps the port from each SRV record.
+  public static List<HostAndPort> fromDnsSrvWithPorts(final String serviceName, boolean full, boolean secure) throws NameNotFoundException {
     String fullService;
     if (full) {
       fullService = serviceName;
@@ -63,9 +68,8 @@ public class DnsSrv {
 
     try {
       DnsSrvResolver resolver = new DnsSrvResolver(ForkJoinPool.commonPool());
-      List<HostAndPort> results = resolver.resolve(fullService)
+      return resolver.resolve(fullService)
         .blockOptional().orElseThrow(() -> new NoSuchElementException("No value present"));
-      return transform(results, HostAndPort::host);
 
     } catch (RuntimeException e) {
       // NameNotFound is a checked exception, so reactor wraps it in a runtime exception.

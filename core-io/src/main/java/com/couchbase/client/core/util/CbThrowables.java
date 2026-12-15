@@ -59,6 +59,15 @@ public class CbThrowables {
     return t;
   }
 
+  // The last throwable in the causal chain (or the given one, if it has no cause).  Stops on a cycle.
+  public static Throwable rootCause(Throwable t) {
+    Set<Throwable> seen = newSetFromMap(new IdentityHashMap<>());
+    while (t.getCause() != null && seen.add(t)) {
+      t = t.getCause();
+    }
+    return t;
+  }
+
   /**
    * Returns true if the given throwable or any throwable in its causal chain is an instance of the given type.
    */
