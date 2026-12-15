@@ -153,6 +153,8 @@ public class RequestContext extends CoreContext {
     NETWORK,
     // Retry decided until sent into the Core again.
     RETRY_WAIT,
+    // Streaming responses (query, analytics, search, views): first response until the rest of the stream is read.
+    STREAM,
     DONE;
 
     private static final Phase[] VALUES = values();
@@ -176,6 +178,8 @@ public class RequestContext extends CoreContext {
         case OUTBOUND: return SDK.bit() | IO_WAIT.bit() | COMPRESS.bit() | RETRY_WAIT.bit();
         case NETWORK: return OUTBOUND.bit();
         case RETRY_WAIT: return SDK.bit() | CONN.bit() | IO_WAIT.bit() | COMPRESS.bit() | OUTBOUND.bit() | NETWORK.bit();
+        // The response has arrived (dispatchLatency).
+        case STREAM: return SDK.bit();
         // Idempotent.
         case DONE: return ~DONE.bit();
         default: throw new IllegalArgumentException("Unexpected phase " + this);
@@ -199,6 +203,7 @@ public class RequestContext extends CoreContext {
   private long phaseOutboundNanos;
   private long phaseNetworkNanos;
   private long phaseRetryWaitNanos;
+  private long phaseStreamNanos;
 
   // Periodic stats: the attempt (one send to the server) in flight, if any.  Opened when the handler writes the
   // request, stamped with its latency when the response arrives, and closed (counted) by a retry or by the request
@@ -224,6 +229,15 @@ public class RequestContext extends CoreContext {
   private final long createdAtNanos;
   // When the response arrived (KV and non-chunked HTTP), else 0.
   private long responseNanos;
+  // Streaming responses: NONE, then READING from the first response (streamStarted), then DEFERRED once the request
+  // has succeeded with its completion left for the end of the stream (deferCompletion), then ENDED (streamEnded).
+  private static final int STREAM_NONE = 0;
+  private static final int STREAM_READING = 1;
+  private static final int STREAM_DEFERRED = 2;
+  private static final int STREAM_ENDED = 3;
+  private int streamState = STREAM_NONE;
+  // The callback time measured when the request succeeded, recorded at the end of the stream.
+  private long streamCallbackNanos;
 
   @Stability.Internal
   public RequestContext(CoreContext ctx, final Request<? extends Response> request) {
@@ -348,7 +362,8 @@ public class RequestContext extends CoreContext {
   @Stability.Internal
   public RequestContext logicallyComplete(@Nullable Throwable err) {
     this.logicallyCompletedAt = System.nanoTime();
-    enterPhase(Phase.DONE);
+    // Not from STREAM: some APIs complete logically at the first response, while the stream is still being read.
+    enterPhase(Phase.DONE, ~(Phase.DONE.bit() | Phase.STREAM.bit()), 0);
 
     endSpan(err);
 
@@ -496,6 +511,7 @@ public class RequestContext extends CoreContext {
       case OUTBOUND: phaseOutboundNanos += nanos; break;
       case NETWORK: phaseNetworkNanos += nanos; break;
       case RETRY_WAIT: phaseRetryWaitNanos += nanos; break;
+      case STREAM: phaseStreamNanos += nanos; break;
       default: break;
     }
   }
@@ -518,6 +534,7 @@ public class RequestContext extends CoreContext {
       case OUTBOUND: return phaseOutboundNanos;
       case NETWORK: return phaseNetworkNanos;
       case RETRY_WAIT: return phaseRetryWaitNanos;
+      case STREAM: return phaseStreamNanos;
       default: throw new IllegalArgumentException("Unexpected phase " + phase);
     }
   }
@@ -550,6 +567,51 @@ public class RequestContext extends CoreContext {
   public void requestCompleted(long nowNanos) {
     completedAttemptNanos = closeAttemptNanos(nowNanos);
     enterPhase(Phase.DONE, nowNanos);
+  }
+
+  // A streaming response's first response has arrived, and the request is about to succeed.  The rest of the stream
+  // is counted as the STREAM phase, and in the final attempt's latency.  Event loop.
+  @Stability.Internal
+  public void streamStarted() {
+    if (!sampled || streamState != STREAM_NONE) {
+      return;
+    }
+    streamState = STREAM_READING;
+    enterPhase(Phase.STREAM);
+  }
+
+  // Whether the stream started by streamStarted is still being read.  If so, BaseRequest.succeed leaves the request's
+  // completion to the end of the stream, via deferCompletion.
+  @Stability.Internal
+  public boolean streamReading() {
+    return streamState == STREAM_READING;
+  }
+
+  // From BaseRequest.succeed, after completing the future: keeps its callback time for streamEnded.
+  @Stability.Internal
+  public void deferCompletion(long callbackNanos) {
+    streamState = STREAM_DEFERRED;
+    streamCallbackNanos = callbackNanos;
+  }
+
+  // The stream has been read to the end, or failed (e.g. the connection closed).  Called whether or not the
+  // application reads the rows, as the SDK reads the rest of the stream regardless; but if the application stops
+  // requesting rows without cancelling, the stream stalls and the request is never counted.  Event loop.
+  @Stability.Internal
+  public void streamEnded() {
+    if (streamState != STREAM_DEFERRED) {
+      return;
+    }
+    streamState = STREAM_ENDED;
+    long now = System.nanoTime();
+    if (attemptOpen) {
+      // The attempt ends with the stream, not at its first response.
+      attemptLatencyNanos = now - attemptStartNanos;
+    }
+    requestCompleted(now);
+    if (periodicStats != null) {
+      periodicStats.recordCompletion(request, streamCallbackNanos);
+    }
   }
 
   // The response arrival time (KV and non-chunked HTTP), else 0.  Used as the completion time, saving a clock read; so
