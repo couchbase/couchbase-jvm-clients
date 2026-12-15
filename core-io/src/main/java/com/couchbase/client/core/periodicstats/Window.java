@@ -292,19 +292,23 @@ final class Window {
     final @Nullable LatencyData server;
     // Time spent completing requests' futures, which runs callbacks attached to them (incl. the application's).
     final @Nullable LatencyData callback;
+    // Max time per phase over requests completing in the window.  Null if none.
+    final @Nullable ReqPhases reqPhases;
 
     ServiceOps(
       long ops,
       Map<String, Long> errors,
       @Nullable LatencyData client,
       @Nullable LatencyData server,
-      @Nullable LatencyData callback
+      @Nullable LatencyData callback,
+      @Nullable ReqPhases reqPhases
     ) {
       this.ops = ops;
       this.errors = Collections.unmodifiableMap(new HashMap<>(errors));
       this.client = client;
       this.server = server;
       this.callback = callback;
+      this.reqPhases = reqPhases;
     }
 
     static ServiceOps merge(List<ServiceOps> list) {
@@ -319,8 +323,67 @@ final class Window {
         errors,
         LatencyData.merge(list, o -> o.client),
         LatencyData.merge(list, o -> o.server),
-        LatencyData.merge(list, o -> o.callback)
+        LatencyData.merge(list, o -> o.callback),
+        ReqPhases.merge(list)
       );
+    }
+  }
+
+  // Where requests' time went: the RequestContext phases, with `net` split into `net` and `srv`.  In output order.
+  // `in` and `decode` can't be measured in the JVM.
+  enum ReqPhase {
+    SDK("sdk"),
+    CONN("conn"),
+    IO_WAIT("io_wait"),
+    COMPRESS("compress"),
+    OUT("out"),
+    NET("net"),
+    SRV("srv"),
+    RETRY("retry"),
+    // Not recorded in ReqPhases: it is ServiceOps.callback's max.
+    USER("user");
+
+    static final ReqPhase[] VALUES = values();
+
+    // The RFC name.
+    final String label;
+
+    ReqPhase(String label) {
+      this.label = label;
+    }
+  }
+
+  static final class ReqPhases {
+    // Indexed by ReqPhase.  Each taken independently, so they need not come from the same request.
+    final long[] maxNanos;
+    // False for services where the server doesn't report its duration (non-KV): `srv` is then included in `net`.
+    final boolean srvReported;
+
+    ReqPhases(long[] maxNanos, boolean srvReported) {
+      this.maxNanos = maxNanos;
+      this.srvReported = srvReported;
+    }
+
+    long maxNanos(ReqPhase phase) {
+      return maxNanos[phase.ordinal()];
+    }
+
+    static @Nullable ReqPhases merge(List<ServiceOps> list) {
+      long[] merged = null;
+      boolean srvReported = false;
+      for (ServiceOps o : list) {
+        if (o.reqPhases == null) {
+          continue;
+        }
+        if (merged == null) {
+          merged = new long[ReqPhase.VALUES.length];
+        }
+        for (int i = 0; i < merged.length; i++) {
+          merged[i] = Math.max(merged[i], o.reqPhases.maxNanos[i]);
+        }
+        srvReported |= o.reqPhases.srvReported;
+      }
+      return merged == null ? null : new ReqPhases(merged, srvReported);
     }
   }
 
@@ -331,8 +394,34 @@ final class Window {
       o == null ? Collections.emptyMap() : sortedByCount(o.errors),
       o == null || o.client == null ? null : o.client.toLatency(),
       o == null || o.server == null ? null : o.server.toLatency(),
-      (c == null ? ServiceConns.NONE : c).toConnections(type)
+      (c == null ? ServiceConns.NONE : c).toConnections(type),
+      o == null ? Collections.emptyMap() : reqMax(o)
     );
+  }
+
+  private static Map<String, @Nullable Duration> reqMax(ServiceOps o) {
+    ReqPhases p = o.reqPhases;
+    if (p == null && o.callback == null) {
+      return Collections.emptyMap();
+    }
+    Map<String, @Nullable Duration> m = new LinkedHashMap<>();
+    for (ReqPhase phase : ReqPhase.VALUES) {
+      m.put(phase.label, reqMax(o, phase));
+    }
+    return m;
+  }
+
+  // Null if not reported (`-`).
+  private static @Nullable Duration reqMax(ServiceOps o, ReqPhase phase) {
+    ReqPhases p = o.reqPhases;
+    switch (phase) {
+      case USER:
+        return o.callback == null ? Duration.ZERO : Duration.ofNanos(o.callback.maxMicros * 1000);
+      case SRV:
+        return p == null || !p.srvReported ? null : Duration.ofNanos(p.maxNanos(phase));
+      default:
+        return p == null ? Duration.ZERO : Duration.ofNanos(p.maxNanos(phase));
+    }
   }
 
   // Most frequent first, then by name, so output is stable.
