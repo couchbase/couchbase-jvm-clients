@@ -332,6 +332,8 @@ final class Window {
   // Where requests' time went: the RequestContext phases, with `net` split into `net` and `srv`.  In output order.
   // `in` and `decode` can't be measured in the JVM.
   enum ReqPhase {
+    // RequestContext.encodeLatency.
+    ENCODE("encode"),
     SDK("sdk"),
     CONN("conn"),
     IO_WAIT("io_wait"),

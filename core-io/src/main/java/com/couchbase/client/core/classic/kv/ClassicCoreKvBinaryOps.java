@@ -91,6 +91,7 @@ public class ClassicCoreKvBinaryOps implements CoreKvBinaryOps {
 
   private AppendRequest appendRequestClassic(final String id, final byte[] content, final CoreCommonOptions options, long cas,
                                              final CoreDurability durability) {
+    long apiStartNanos = coreResources().periodicStats().apiStartNanos();
     CoreKvBinaryParamValidators.validateAppendPrependArgs(id, keyspace, options, content, cas, durability);
     Duration timeout = timeout(options, durability);
     RetryStrategy retryStrategy = options.retryStrategy().orElse(environment().retryStrategy());
@@ -98,7 +99,8 @@ public class ClassicCoreKvBinaryOps implements CoreKvBinaryOps {
       options.parentSpan().orElse(null));
     AppendRequest request = new AppendRequest(timeout, context(), collectionIdentifier(), retryStrategy, id,
       content, cas, durability.levelIfSynchronous(), span);
-    request.context().clientContext(options.clientContext());
+    request.context().clientContext(options.clientContext())
+      .phaseBeforeCreated(apiStartNanos);
     return request;
   }
 
@@ -126,6 +128,7 @@ public class ClassicCoreKvBinaryOps implements CoreKvBinaryOps {
 
   private PrependRequest prependRequestClassic(final String id, final byte[] content, final CoreCommonOptions options,
                                                long cas, final CoreDurability durability) {
+    long apiStartNanos = coreResources().periodicStats().apiStartNanos();
     CoreKvBinaryParamValidators.validateAppendPrependArgs(id, keyspace, options, content,  cas, durability);
     Duration timeout = timeout(options, durability);
     RetryStrategy retryStrategy = options.retryStrategy().orElse(environment().retryStrategy());
@@ -133,7 +136,8 @@ public class ClassicCoreKvBinaryOps implements CoreKvBinaryOps {
       options.parentSpan().orElse(null));
     PrependRequest request = new PrependRequest(timeout, context(), collectionIdentifier(), retryStrategy, id,
       content, cas, durability.levelIfSynchronous(), span);
-    request.context().clientContext(options.clientContext());
+    request.context().clientContext(options.clientContext())
+      .phaseBeforeCreated(apiStartNanos);
     return request;
   }
 
@@ -159,6 +163,7 @@ public class ClassicCoreKvBinaryOps implements CoreKvBinaryOps {
 
   private IncrementRequest incrementRequestClassic(final String id, final CoreCommonOptions options, final CoreExpiry expiry,
                                                 final long delta, final Optional<Long> initial, final CoreDurability durability) {
+    long apiStartNanos = coreResources().periodicStats().apiStartNanos();
     CoreKvBinaryParamValidators.validateIncrementDecrementArgs(id, keyspace, options, expiry, delta, initial,
         durability);
     Duration timeout = timeout(options, durability);
@@ -168,7 +173,8 @@ public class ClassicCoreKvBinaryOps implements CoreKvBinaryOps {
 
     IncrementRequest request = new IncrementRequest(timeout, context(), collectionIdentifier(), retryStrategy, id,
       delta, initial, encode(expiry), durability.levelIfSynchronous(), span);
-    request.context().clientContext(options.clientContext());
+    request.context().clientContext(options.clientContext())
+      .phaseBeforeCreated(apiStartNanos);
     return request;
   }
 
@@ -195,6 +201,7 @@ public class ClassicCoreKvBinaryOps implements CoreKvBinaryOps {
 
   private DecrementRequest decrementRequestClassic(final String id, final CoreCommonOptions opts, final CoreExpiry expiry,
                                                    final long delta, final Optional<Long> initial, final CoreDurability durability) {
+    long apiStartNanos = coreResources().periodicStats().apiStartNanos();
     notNullOrEmpty(id, "Id", () -> ReducedKeyValueErrorContext.create(id, collectionIdentifier()));
     Duration timeout = timeout(opts, durability);
     RetryStrategy retryStrategy = opts.retryStrategy().orElse(environment().retryStrategy());
@@ -203,7 +210,8 @@ public class ClassicCoreKvBinaryOps implements CoreKvBinaryOps {
 
     DecrementRequest request = new DecrementRequest(timeout, context(), collectionIdentifier(), retryStrategy, id,
       delta, initial, encode(expiry), durability.levelIfSynchronous(), span);
-    request.context().clientContext(opts.clientContext());
+    request.context().clientContext(opts.clientContext())
+      .phaseBeforeCreated(apiStartNanos);
     return request;
   }
 
