@@ -127,14 +127,24 @@ public class ConnectTimings {
     }
 
     for (ConnectTimings.Timing timing : timings(channel)) {
-      timings.put(timing.clazz.getSimpleName(), timing.latency());
+      // A connect attempt can be abandoned mid-handshake, leaving later steps incomplete.
+      if (timing.isComplete()) {
+        timings.put(timing.clazz.getSimpleName(), timing.latency());
+      }
     }
     return timings;
   }
 
   private static List<Timing> timings(final Channel channel) {
     ConnectTimings ct = channel.attr(ChannelAttributes.CONNECT_TIMINGS_KEY).get();
-    return ct == null ? Collections.emptyList() : ct.timings;
+    if (ct == null) {
+      return Collections.emptyList();
+    }
+    // Copy under the list's lock: the caller may be off the event loop, which can still be adding timings
+    // (for example, when reporting a connect attempt that was abandoned mid-handshake).
+    synchronized (ct.timings) {
+      return new ArrayList<>(ct.timings);
+    }
   }
 
   /**
