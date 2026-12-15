@@ -25,12 +25,13 @@ import com.couchbase.client.core.util.CoreIdGenerator;
 
 import java.util.Map;
 
+import static com.couchbase.client.core.util.CbStrings.toPaddedHexUpper;
 import static java.util.Objects.requireNonNull;
 
 @Stability.Internal
 public final class ProtostellarContext extends AbstractContext {
   private final long id = CoreIdGenerator.nextId();
-  private final String hexId = String.format("0x%016x", id);
+  private final String hexId = toPaddedHexUpper(id);
 
   private final CoreEnvironment env;
   private final Authenticator authenticator;

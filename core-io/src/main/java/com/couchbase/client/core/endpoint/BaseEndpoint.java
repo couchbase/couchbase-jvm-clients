@@ -92,6 +92,7 @@ import java.util.function.Supplier;
 
 import static com.couchbase.client.core.logging.RedactableArgument.redactMeta;
 import static com.couchbase.client.core.logging.RedactableArgument.redactSystem;
+import static com.couchbase.client.core.util.CbStrings.toPaddedHexUpper;
 import static com.couchbase.client.core.util.CbThrowables.filterStackTrace;
 
 /**
@@ -301,7 +302,7 @@ public abstract class BaseEndpoint implements Endpoint {
    * @return the padded long hex value.
    */
   private static String paddedHex(long input) {
-    return String.format("%016X", input);
+    return toPaddedHexUpper(input);
   }
 
   private static String getChannelId(Channel channel, EndpointContext endpointContext) {

@@ -73,7 +73,7 @@ public class EndpointContext extends CoreContext {
   public EndpointContext(CoreContext ctx, HostAndPort remoteSocket,
                          CircuitBreaker circuitBreaker, ServiceType serviceType,
                          Optional<HostAndPort> localSocket, Optional<String> bucket, Optional<String> channelId) {
-    super(ctx.core(), ctx.id(), ctx.environment(), ctx.authenticator());
+    super(ctx);
     this.remoteSocket = remoteSocket;
     this.circuitBreaker = circuitBreaker;
     this.serviceType = serviceType;

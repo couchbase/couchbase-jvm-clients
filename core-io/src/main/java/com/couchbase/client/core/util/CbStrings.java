@@ -19,6 +19,9 @@ package com.couchbase.client.core.util;
 import com.couchbase.client.core.annotation.Stability;
 import org.jspecify.annotations.Nullable;
 
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
+import static java.nio.charset.StandardCharsets.US_ASCII;
+
 @Stability.Internal
 public class CbStrings {
   private CbStrings() {
@@ -53,5 +56,20 @@ public class CbStrings {
 
   public static String removeEnd(String s, String removeMe) {
     return s.endsWith(removeMe) ? s.substring(0, s.length() - removeMe.length()) : s;
+  }
+
+  private static final byte[] UPPER_HEX_DIGITS = "0123456789ABCDEF".getBytes(US_ASCII);
+
+  /**
+   * Returns the same result as {@code String.format("%016X", value)}, but faster.
+   */
+  public static String toPaddedHexUpper(long value) {
+    byte[] result = new byte[16];
+    for (int i = 15; i >= 0; i--) {
+      result[i] = UPPER_HEX_DIGITS[(int) value & 0xF];
+      value >>>= 4;
+    }
+    // ISO_8859_1 matches the internal representation of compact strings on Java 9+, so this is essentially an array copy.
+    return new String(result, ISO_8859_1);
   }
 }

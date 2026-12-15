@@ -44,7 +44,7 @@ class CoreContextTest {
     assertEquals(authenticator, ctx.authenticator());
 
     String result = ctx.exportAsString(Context.ExportFormat.JSON);
-    assertEquals("{\"coreId\":\"0x3039\"}", result);
+    assertEquals("{\"coreId\":\"0000000000003039\"}", result);
   }
 
 }
