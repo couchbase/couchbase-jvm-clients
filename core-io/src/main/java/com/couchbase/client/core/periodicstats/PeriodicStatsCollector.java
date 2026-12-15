@@ -183,9 +183,9 @@ public class PeriodicStatsCollector {
   }
 
   // Once per request, when it completes (BaseRequest succeed/fail/cancel), after completing its future: its final
-  // attempt (see RequestContext.requestCompleted).
+  // attempt (see RequestContext.requestCompleted), and how long completing the future took.
   // Hot path, usually on an IO thread: one critical section.
-  public void recordCompletion(Request<?> request) {
+  public void recordCompletion(Request<?> request, long callbackNanos) {
     if (!enabled || request.housekeeping()) {
       return;
     }
@@ -198,7 +198,8 @@ public class PeriodicStatsCollector {
       long attemptNanos = ctx.completedAttemptNanos();
       operationRecorder(type).recordCompletion(
         attemptNanos < 0 ? -1 : TimeUnit.NANOSECONDS.toMicros(attemptNanos),
-        ctx.completedAttemptServerMicros());
+        ctx.completedAttemptServerMicros(),
+        TimeUnit.NANOSECONDS.toMicros(callbackNanos));
     } catch (RuntimeException e) {
       logger.debug("Failed to record request completion for periodic stats", e);
     }
