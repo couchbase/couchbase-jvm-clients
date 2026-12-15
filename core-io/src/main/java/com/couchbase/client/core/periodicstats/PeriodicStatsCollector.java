@@ -478,7 +478,12 @@ public class PeriodicStatsCollector {
         }
       }
       Window merged = Window.merge(subWindows);
-      PeriodicStatsResult result = new PeriodicStatsResult(merged.toSnapshot(Collections.emptyList(), subSnapshots));
+      PeriodicStatsSnapshot snapshot = merged.toSnapshot(Collections.emptyList(), subSnapshots);
+      List<String> breakdownReasons = BreakdownTriggers.evaluate(config, snapshot);
+      if (!breakdownReasons.isEmpty()) {
+        snapshot = merged.toSnapshot(breakdownReasons, subSnapshots);
+      }
+      PeriodicStatsResult result = new PeriodicStatsResult(snapshot);
 
       boolean logged = config.mode() == PeriodicStatsConfig.Mode.LOG;
       requireNonNull(eventBus).publish(new PeriodicStatsEvent(requireNonNull(coreContext), result, logged));
