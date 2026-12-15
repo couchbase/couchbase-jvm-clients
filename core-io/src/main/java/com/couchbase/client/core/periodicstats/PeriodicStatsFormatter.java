@@ -18,6 +18,7 @@ package com.couchbase.client.core.periodicstats;
 
 import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.service.ServiceType;
+import com.couchbase.client.core.periodicstats.PeriodicStatsSnapshot.Connections;
 import com.couchbase.client.core.periodicstats.PeriodicStatsSnapshot.Latency;
 import com.couchbase.client.core.periodicstats.PeriodicStatsSnapshot.Net;
 import com.couchbase.client.core.periodicstats.PeriodicStatsSnapshot.ServiceStats;
@@ -92,7 +93,8 @@ public final class PeriodicStatsFormatter {
     if (svc != null) {
       return svc;
     }
-    return new ServiceStats(0, Collections.emptyMap(), null, null);
+    return new ServiceStats(0, Collections.emptyMap(), null, null,
+      new Connections(0, Collections.emptyMap(), 0, 0, type == ServiceType.KV ? null : 0L));
   }
 
   private static void addWithSubWindows(
@@ -139,11 +141,27 @@ public final class PeriodicStatsFormatter {
     if (detailed && c != null) {
       sb.append(at(c.maxAt(), zone));
     }
+
+    Connections conn = svc.connections();
+    sb.append(SEP).append("connect");
+    sb.append(" ok=").append(count(conn.ok()));
+    sb.append(" fail=").append(withBreakdown(conn.failureCount(), conn.failures()));
+    sb.append(SEP).append("disconnect");
+    sb.append(" unexpected=").append(count(conn.unexpected()));
+    sb.append(" closed=").append(count(conn.closed()));
+    if (conn.closedIdle() != null) {
+      sb.append("(idle=").append(count(conn.closedIdle())).append(')');
+    }
     return sb.toString();
   }
 
   private static String net(Net net) {
     StringBuilder sb = new StringBuilder(pad("net"));
+    if (!net.retries().isEmpty()) {
+      sb.append("retry");
+      net.retries().forEach((reason, n) -> sb.append(' ').append(reason).append('=').append(count(n)));
+      sb.append(SEP);
+    }
     sb.append("sched_lag max=").append(duration(net.schedLagMax()));
     return sb.toString();
   }

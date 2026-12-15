@@ -427,6 +427,9 @@ public class RequestContext extends CoreContext {
     retryAttempts.incrementAndGet();
     this.lastRetryDuration = lastRetryDuration;
     closeAttempt();
+    if (periodicStats != null && !request.housekeeping()) {
+      periodicStats.recordRetry(reason);
+    }
     return this;
   }
 
