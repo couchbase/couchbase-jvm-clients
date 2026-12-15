@@ -128,6 +128,11 @@ final class Window {
   }
 
   PeriodicStatsSnapshot toSnapshot(List<String> breakdownReasons, List<PeriodicStatsSnapshot> subWindows) {
+    return toSnapshot(breakdownReasons, subWindows, 1);
+  }
+
+  PeriodicStatsSnapshot toSnapshot(List<String> breakdownReasons, List<PeriodicStatsSnapshot> subWindows,
+                                   int sampleEvery) {
     Set<ServiceType> active = EnumSet.noneOf(ServiceType.class);
     ops.forEach((type, o) -> {
       if (o.ops > 0 || !o.errors.isEmpty()) {
@@ -151,7 +156,8 @@ final class Window {
       new Net(sortedByCount(retries), inflightMax, retryWaitMax, writeBufMaxBytes, schedLag),
       sys.toSys(),
       breakdownReasons,
-      subWindows
+      subWindows,
+      sampleEvery
     );
   }
 

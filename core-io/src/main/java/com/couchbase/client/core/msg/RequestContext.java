@@ -215,7 +215,8 @@ public class RequestContext extends CoreContext {
 
   // The collector, if enabled: looked up once per request rather than on each event.
   private final @Nullable PeriodicStatsCollector periodicStats;
-  // request.createdAt(), cached: phase transitions need it, and `request` is an interface.  0 if not enabled.
+  private final boolean sampled;
+  // request.createdAt(), cached: phase transitions need it, and `request` is an interface.  0 if not sampled.
   private final long createdAtNanos;
   // When the response arrived (KV and non-chunked HTTP), else 0.
   private long responseNanos;
@@ -245,8 +246,11 @@ public class RequestContext extends CoreContext {
       // Mocked cores in tests.
     }
     this.periodicStats = stats;
+    // Sampling: only 1 request in sampleEvery is timed.  The others are only counted (see BaseRequest.succeed).
+    int sampleEvery = stats == null ? 1 : stats.sampleEvery();
+    this.sampled = stats != null && (sampleEvery == 1 || request.id() % sampleEvery == 0);
     // Set before this context is constructed (BaseRequest).
-    this.createdAtNanos = stats != null ? request.createdAt() : 0;
+    this.createdAtNanos = sampled ? request.createdAt() : 0;
   }
 
   /**
@@ -426,7 +430,7 @@ public class RequestContext extends CoreContext {
   // apiStartNanos: from PeriodicStatsCollector.apiStartNanos(); 0 means not timed.
   @Stability.Internal
   public RequestContext phaseBeforeCreated(long apiStartNanos) {
-    if (apiStartNanos == 0 || periodicStats == null) {
+    if (apiStartNanos == 0 || !sampled) {
       return this;
     }
     long nanos = createdAtNanos - apiStartNanos - encodeLatency;
@@ -458,7 +462,7 @@ public class RequestContext extends CoreContext {
   }
 
   private void enterPhase(Phase to, int fromMask, long nowNanos) {
-    if (periodicStats == null) {
+    if (!sampled) {
       return;
     }
     long current = phase;
@@ -486,6 +490,13 @@ public class RequestContext extends CoreContext {
     }
   }
 
+  // Whether periodic stats time this request (enabled, and picked by PeriodicStatsConfig.sampleEvery).  If not, it's
+  // only counted.
+  @Stability.Internal
+  public boolean sampled() {
+    return sampled;
+  }
+
   // Phase totals.  Final once the request has completed.
   @Stability.Internal
   public long phaseNanos(Phase phase) {
@@ -511,7 +522,7 @@ public class RequestContext extends CoreContext {
   // As writeStarted, for handlers that don't track phases.
   @Stability.Internal
   public void attemptStarted(long startNanos) {
-    if (periodicStats == null) {
+    if (!sampled) {
       return;
     }
     // Normally closed already, by a retry.  Count it if not.

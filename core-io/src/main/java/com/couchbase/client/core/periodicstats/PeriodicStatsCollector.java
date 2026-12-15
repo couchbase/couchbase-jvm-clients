@@ -73,6 +73,7 @@ public class PeriodicStatsCollector {
   private final @Nullable EventBus eventBus;
   private final @Nullable Scheduler scheduler;
   private final boolean enabled;
+  private final int sampleEvery;
 
   // Indexed by ServiceType ordinal.  Created on a service's first operation, so unused services cost nothing.
   private final AtomicReferenceArray<@Nullable ServiceOperationRecorder> operations = new AtomicReferenceArray<>(SERVICE_TYPES.length);
@@ -118,6 +119,7 @@ public class PeriodicStatsCollector {
     this.eventBus = requireNonNull(eventBus);
     this.scheduler = requireNonNull(scheduler);
     this.enabled = config.mode() != PeriodicStatsConfig.Mode.DISABLED;
+    this.sampleEvery = config.sampleEvery();
   }
 
   private PeriodicStatsCollector() {
@@ -125,6 +127,7 @@ public class PeriodicStatsCollector {
     this.eventBus = null;
     this.scheduler = null;
     this.enabled = false;
+    this.sampleEvery = 1;
   }
 
   public static PeriodicStatsCollector disabled() {
@@ -133,6 +136,24 @@ public class PeriodicStatsCollector {
 
   public boolean enabled() {
     return enabled;
+  }
+
+  // See PeriodicStatsConfig.sampleEvery.
+  public int sampleEvery() {
+    return sampleEvery;
+  }
+
+  // Hot path: once per request that wasn't sampled (see RequestContext.sampled), when it completes.  Counts its
+  // attempts (approximated as 1 + its retries), so n stays exact.
+  public void countUnsampled(Request<?> request) {
+    if (request.housekeeping()) {
+      return;
+    }
+    ServiceType type = request.serviceTypeOrNull();
+    if (type == null) {
+      return;
+    }
+    operationRecorder(type).countUnsampled(1 + request.context().retryAttempts());
   }
 
   // Hot path: at the top of core-layer API methods, for RequestContext.phaseBeforeCreated.  0 if not timing.
@@ -482,14 +503,14 @@ public class PeriodicStatsCollector {
       List<PeriodicStatsSnapshot> subSnapshots = new ArrayList<>();
       if (config.breakdownEnabled() && subWindows.size() > 1) {
         for (Window w : subWindows) {
-          subSnapshots.add(w.toSnapshot(Collections.emptyList(), Collections.emptyList()));
+          subSnapshots.add(w.toSnapshot(Collections.emptyList(), Collections.emptyList(), sampleEvery));
         }
       }
       Window merged = Window.merge(subWindows);
-      PeriodicStatsSnapshot snapshot = merged.toSnapshot(Collections.emptyList(), subSnapshots);
+      PeriodicStatsSnapshot snapshot = merged.toSnapshot(Collections.emptyList(), subSnapshots, sampleEvery);
       List<String> breakdownReasons = BreakdownTriggers.evaluate(config, snapshot);
       if (!breakdownReasons.isEmpty()) {
-        snapshot = merged.toSnapshot(breakdownReasons, subSnapshots);
+        snapshot = merged.toSnapshot(breakdownReasons, subSnapshots, sampleEvery);
       }
       PeriodicStatsResult result = new PeriodicStatsResult(snapshot);
 

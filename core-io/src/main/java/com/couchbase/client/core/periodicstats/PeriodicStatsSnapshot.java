@@ -42,6 +42,8 @@ public final class PeriodicStatsSnapshot {
   private final Sys sys;
   private final List<String> breakdownReasons;
   private final List<PeriodicStatsSnapshot> subWindows;
+  // See PeriodicStatsConfig.sampleEvery.
+  private final int sampleEvery;
 
   public PeriodicStatsSnapshot(
     Instant start,
@@ -52,6 +54,20 @@ public final class PeriodicStatsSnapshot {
     List<String> breakdownReasons,
     List<PeriodicStatsSnapshot> subWindows
   ) {
+    this(start, duration, services, net, sys, breakdownReasons, subWindows, 1);
+  }
+
+  public PeriodicStatsSnapshot(
+    Instant start,
+    Duration duration,
+    Map<ServiceType, ServiceStats> services,
+    Net net,
+    Sys sys,
+    List<String> breakdownReasons,
+    List<PeriodicStatsSnapshot> subWindows,
+    int sampleEvery
+  ) {
+    this.sampleEvery = sampleEvery;
     this.start = requireNonNull(start);
     this.duration = requireNonNull(duration);
     this.services = Collections.unmodifiableMap(services.isEmpty() ? new EnumMap<>(ServiceType.class) : new EnumMap<>(services));
@@ -91,6 +107,11 @@ public final class PeriodicStatsSnapshot {
     return subWindows;
   }
 
+  // Timings (percentiles, maxima, phases) come from 1 request in this many.  1: every request.
+  public int sampleEvery() {
+    return sampleEvery;
+  }
+
   public boolean breakdownTriggered() {
     return !breakdownReasons.isEmpty();
   }
@@ -110,6 +131,9 @@ public final class PeriodicStatsSnapshot {
     m.put("services", svcs);
     m.put("net", net.exportAsMap());
     m.put("sys", sys.exportAsMap());
+    if (sampleEvery > 1) {
+      m.put("sample_every", sampleEvery);
+    }
     if (!breakdownReasons.isEmpty()) {
       m.put("breakdown", breakdownReasons);
     }
