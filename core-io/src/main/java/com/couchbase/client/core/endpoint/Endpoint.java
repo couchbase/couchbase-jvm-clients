@@ -103,6 +103,9 @@ public interface Endpoint extends Stateful<EndpointState> {
   @Stability.Internal
   InternalEndpointDiagnostics internalDiagnostics();
 
+  @Stability.Internal
+  long pendingWriteBytes();
+
   /**
    * On this endpoint {@link #disconnect()} has been called on.
    * <p>
