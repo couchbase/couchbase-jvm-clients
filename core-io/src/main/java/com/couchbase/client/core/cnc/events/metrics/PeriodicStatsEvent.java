@@ -31,6 +31,20 @@ import static java.util.Objects.requireNonNull;
  * <p>
  * The description is a header line identifying the SDK instance, followed by the stats.  As with
  * {@link PeriodicStatsResult}, the format is undefined and may change in any release.
+ * <p>
+ * To store the stats somewhere other than the log, subscribe to the event bus, and optionally use
+ * {@link com.couchbase.client.core.env.PeriodicStatsConfig.Mode#COLLECT_ONLY} so the SDK doesn't log them too:
+ * <pre>{@code
+ * cluster.environment().eventBus().subscribe(event -> {
+ *   if (event instanceof PeriodicStatsEvent) {
+ *     String json = ((PeriodicStatsEvent) event).result().exportToJson();
+ *     // Store json as an opaque blob, e.g. to attach to a support ticket later.
+ *     // The JSON structure itself is very subject to change, and may vary between
+ *     // environments.  It should not be interpreted programmatically.
+ *   }
+ * });
+ * }</pre>
+ * Subscribers run on the event bus thread, so hand off any slow work (such as I/O) to another thread.
  */
 @Stability.Volatile
 public class PeriodicStatsEvent extends AbstractEvent {
