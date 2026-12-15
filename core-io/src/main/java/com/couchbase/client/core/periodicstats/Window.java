@@ -348,6 +348,8 @@ final class Window {
     NET("net"),
     SRV("srv"),
     RETRY("retry"),
+    // Streaming responses: the rest of the stream after the first response.
+    STREAM("stream"),
     // Not recorded in ReqPhases: it is ServiceOps.callback's max.
     USER("user");
 

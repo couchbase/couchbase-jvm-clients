@@ -149,6 +149,7 @@ final class ServiceOperationRecorder {
     max(max, ReqPhase.OUT, ctx.phaseNanos(Phase.OUTBOUND));
     max(max, ReqPhase.NET, net);
     max(max, ReqPhase.RETRY, ctx.phaseNanos(Phase.RETRY_WAIT));
+    max(max, ReqPhase.STREAM, ctx.phaseNanos(Phase.STREAM));
   }
 
   private static void max(long[] max, ReqPhase phase, long nanos) {
