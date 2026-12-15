@@ -24,9 +24,12 @@ import com.couchbase.client.core.diagnostics.AuthenticationStatus;
 import com.couchbase.client.core.endpoint.BaseEndpoint;
 import com.couchbase.client.core.endpoint.EndpointContext;
 import com.couchbase.client.core.io.IoContext;
+import com.couchbase.client.core.io.netty.kv.ChannelAttributes;
 import com.couchbase.client.core.deps.io.netty.channel.ChannelHandlerContext;
 import com.couchbase.client.core.deps.io.netty.channel.ChannelInboundHandlerAdapter;
 import com.couchbase.client.core.deps.io.netty.handler.codec.DecoderException;
+
+import org.jspecify.annotations.Nullable;
 
 import javax.net.ssl.SSLException;
 
@@ -36,6 +39,8 @@ public class PipelineErrorHandler extends ChannelInboundHandlerAdapter {
   private final EventBus eventBus;
   private final EndpointContext endpointContext;
   private IoContext ioContext;
+  // The first error seen on this channel: the reason it ended, if it then closes.
+  private @Nullable Throwable firstError;
 
   public PipelineErrorHandler(final BaseEndpoint endpoint) {
     this.endpoint = endpoint;
@@ -66,6 +71,9 @@ public class PipelineErrorHandler extends ChannelInboundHandlerAdapter {
     // if an exception happened during connect, the ioContext is not yet ready,
     // so try to construct one on the fly!
     assembleIoContext(ctx);
+    if (firstError == null) {
+      firstError = cause;
+    }
 
     if (cause instanceof DecoderException && cause.getCause() instanceof SSLException) {
       endpointContext.authenticationStatus(AuthenticationStatus.FAILED);
@@ -77,7 +85,7 @@ public class PipelineErrorHandler extends ChannelInboundHandlerAdapter {
 
   @Override
   public void channelInactive(ChannelHandlerContext ctx) {
-    endpoint.notifyChannelInactive();
+    endpoint.notifyChannelInactive(ctx.channel().attr(ChannelAttributes.CLOSE_REASON_KEY).get(), firstError);
     ctx.fireChannelInactive();
   }
 

@@ -91,6 +91,7 @@ import java.util.stream.Collectors;
 
 import static com.couchbase.client.core.deps.io.netty.buffer.Unpooled.EMPTY_BUFFER;
 import static com.couchbase.client.core.io.netty.HandlerUtils.closeChannelWithReason;
+import static com.couchbase.client.core.io.netty.HandlerUtils.closeWithReason;
 import static com.couchbase.client.core.io.netty.TracingUtils.setCommonDispatchSpanAttributes;
 import static com.couchbase.client.core.io.netty.TracingUtils.setCommonKVSpanAttributes;
 import static com.couchbase.client.core.io.netty.kv.ErrorMap.ErrorAttribute.AUTH;
@@ -101,6 +102,7 @@ import static com.couchbase.client.core.io.netty.kv.ErrorMap.ErrorAttribute.RETR
 import static com.couchbase.client.core.io.netty.kv.ErrorMap.ErrorAttribute.RETRY_NOW;
 import static com.couchbase.client.core.io.netty.kv.ErrorMap.ErrorAttribute.TEMP;
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.bodyAsString;
+import static com.couchbase.client.core.util.CbDurations.formatForLog;
 import static java.util.Collections.emptySet;
 
 /**
@@ -222,7 +224,7 @@ public class KeyValueMessageHandler extends ChannelDuplexHandler {
         io().configIdleRedialTimeout(),
         endpointContext
       );
-      ctx.close();
+      closeWithReason(ctx, "closed by the SDK (no incoming traffic for " + formatForLog(io().configIdleRedialTimeout()) + ")");
     }
   }
 
@@ -367,10 +369,7 @@ public class KeyValueMessageHandler extends ChannelDuplexHandler {
       }
     } else {
       eventBus.publish(new InvalidRequestDetectedEvent(ioContext, ServiceType.KV, msg));
-      ctx.channel().close().addListener(f -> eventBus.publish(new ChannelClosedProactivelyEvent(
-        ioContext,
-        ChannelClosedProactivelyEvent.Reason.INVALID_REQUEST_DETECTED)
-      ));
+      closeChannelWithReason(ioContext, ctx, ChannelClosedProactivelyEvent.Reason.INVALID_REQUEST_DETECTED);
     }
   }
 

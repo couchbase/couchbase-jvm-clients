@@ -49,6 +49,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
+import static com.couchbase.client.core.io.netty.HandlerUtils.closeChannelWithReason;
+
 /**
  * This handler dispatches requests and responses against the cluster manager service.
  *
@@ -143,10 +145,7 @@ public class ManagerMessageHandler extends ChannelDuplexHandler {
         endpoint.decrementOutstandingRequests();
       }
       eventBus.publish(new InvalidRequestDetectedEvent(ioContext, ServiceType.MANAGER, msg));
-      ctx.channel().close().addListener(f -> eventBus.publish(new ChannelClosedProactivelyEvent(
-        ioContext,
-        ChannelClosedProactivelyEvent.Reason.INVALID_REQUEST_DETECTED)
-      ));
+      closeChannelWithReason(ioContext, ctx, ChannelClosedProactivelyEvent.Reason.INVALID_REQUEST_DETECTED);
     }
   }
 

@@ -22,6 +22,7 @@ import com.couchbase.client.core.cnc.events.endpoint.EndpointDisconnectResumedEv
 import com.couchbase.client.core.io.netty.EventLoopGroupAndType;
 import com.couchbase.client.core.service.ServiceContext;
 import com.couchbase.client.core.service.ServiceType;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Allows in-flight requests to finish before disconnecting.
@@ -67,9 +68,9 @@ abstract class DeferredCloseEndpoint extends BaseEndpoint {
 
   @Stability.Internal
   @Override
-  public synchronized void notifyChannelInactive() {
+  public synchronized void notifyChannelInactive(@Nullable String closeReason, @Nullable Throwable firstError) {
     maybeResumeDisconnect();
-    super.notifyChannelInactive();
+    super.notifyChannelInactive(closeReason, firstError);
   }
 
   private void maybeResumeDisconnect() {

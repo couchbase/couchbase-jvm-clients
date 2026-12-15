@@ -43,6 +43,7 @@ import com.couchbase.client.core.deps.io.netty.channel.ChannelPipeline;
 import com.couchbase.client.core.deps.io.netty.channel.WriteBufferWaterMark;
 import com.couchbase.client.core.deps.io.netty.channel.epoll.EpollChannelOption;
 import com.couchbase.client.core.deps.io.netty.handler.ssl.SslHandler;
+import com.couchbase.client.core.deps.io.netty.handler.codec.DecoderException;
 import com.couchbase.client.core.diagnostics.EndpointDiagnostics;
 import com.couchbase.client.core.diagnostics.InternalEndpointDiagnostics;
 import com.couchbase.client.core.env.CoreEnvironment;
@@ -205,6 +206,9 @@ public abstract class BaseEndpoint implements Endpoint {
    * Once connected, contains the channel to work with.
    */
   volatile Channel channel;
+
+  // The channel whose end was already logged as an unexpected disconnect, so closing it later doesn't log it again.
+  private volatile @Nullable Channel reportedDisconnect;
 
   /**
    * Holds the unix nanotime when the last response completed.
@@ -497,7 +501,7 @@ public abstract class BaseEndpoint implements Endpoint {
               endpointContext,
               ConnectTimings.toMap(channel)
             ));
-            closeChannel(channel);
+            closeChannel(channel, false);
           } else {
             this.lastConnectAttemptFailure = null;
             this.channel = channel;
@@ -518,7 +522,7 @@ public abstract class BaseEndpoint implements Endpoint {
             // The channel may have closed before we got here (e.g. the server rejected the client
             // certificate just after the TLS handshake), when notifyChannelInactive would have ignored it.
             if (!channel.isActive()) {
-              notifyChannelInactive();
+              notifyChannelInactive(channel.attr(ChannelAttributes.CLOSE_REASON_KEY).get(), null);
             }
           }
         },
@@ -568,16 +572,44 @@ public abstract class BaseEndpoint implements Endpoint {
     ));
   }
 
+  // Why a connection ended, for the unexpected disconnect line.  Never throws.
+  private static String describeDisconnectCause(@Nullable Throwable cause) {
+    try {
+      if (cause == null) {
+        return "closed by server";
+      }
+      // Netty wraps TLS errors, among others.
+      Throwable t = cause instanceof DecoderException && cause.getCause() != null ? cause.getCause() : cause;
+      return t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+    } catch (Throwable t) {
+      return "unknown";
+    }
+  }
+
+  // Whether this endpoint's target is in the current cluster topology, or null if there is no config yet.
+  private @Nullable Boolean isTargetInTopology(EndpointContext endpointContext) {
+    ClusterConfig config = endpointContext.core().clusterConfig();
+    return config != null && config.hasClusterOrBucketConfig()
+      ? config.contains(serviceType, endpointContext.remoteSocket())
+      : null;
+  }
+
+  // Never throws.
+  private @Nullable Boolean isTargetInTopologyOrNull(EndpointContext endpointContext) {
+    try {
+      return isTargetInTopology(endpointContext);
+    } catch (Throwable t) {
+      return null;
+    }
+  }
+
   // Check whether this endpoint's target host is still in the current cluster topology. If it persistently isn't, the
   // SDK is reconnect-looping to a node that has been removed - i.e. a stuck reconfiguration upstream.
   private @Nullable Boolean maybeDisconnectIfEndpointNoLongerInTopology(EndpointContext endpointContext, RetryContext<Object> retryContext) {
     Boolean targetInTopology = null;
     try {
-      ClusterConfig config = endpointContext.core().clusterConfig();
-      boolean alreadyDisconnecting = disconnect.get();
-      boolean haveConfig = config != null && config.hasClusterOrBucketConfig();
-      if (!alreadyDisconnecting && haveConfig) {
-        targetInTopology = config.contains(serviceType, endpointContext.remoteSocket());
+      if (!disconnect.get()) {
+        targetInTopology = isTargetInTopology(endpointContext);
       }
 
       if (Boolean.FALSE.equals(targetInTopology)) {
@@ -648,7 +680,7 @@ public abstract class BaseEndpoint implements Endpoint {
         periodicStats().recordConnectionClosed(serviceType, disconnectReason);
       }
       state.transition(EndpointState.DISCONNECTING);
-      closeChannel(this.channel);
+      closeChannel(this.channel, true);
     }
   }
 
@@ -692,9 +724,12 @@ public abstract class BaseEndpoint implements Endpoint {
    *
    * <p>The endpoint needs to perform certain steps when the channel is inactive so that it quickly tries
    * to reconnect, as long as it should (i.e. don't do it if already disconnected)</p>
+   *
+   * @param closeReason why the SDK closed the channel in response to an error, if it did.
+   * @param firstError the first error seen on the channel, if any.
    */
   @Stability.Internal
-  public void notifyChannelInactive() {
+  public void notifyChannelInactive(@Nullable String closeReason, @Nullable Throwable firstError) {
     int outstandingBeforeInactive = outstandingRequests.getAndSet(0);
     if (disconnect.get()) {
       // We don't need to do anything if we've been already instructed to disconnect.
@@ -715,8 +750,13 @@ public abstract class BaseEndpoint implements Endpoint {
         }
       }
       endpointContext.get().environment().eventBus().publish(
-        new UnexpectedEndpointDisconnectedEvent(endpointContext.get(), outstandingBeforeInactive, connectedSince)
+        new UnexpectedEndpointDisconnectedEvent(endpointContext.get(), outstandingBeforeInactive, connectedSince,
+          isTargetInTopologyOrNull(endpointContext.get()),
+          closeReason != null ? closeReason : describeDisconnectCause(firstError),
+          !pipelined)
       );
+      // Until it reconnects, this.channel is still the closed channel.
+      reportedDisconnect = channel;
 
       connect();
     }
@@ -730,19 +770,29 @@ public abstract class BaseEndpoint implements Endpoint {
    * completes.</p>
    *
    * @param channel the channel to close.
+   * @param wasInUse whether the channel was connected and used, rather than dropped as soon as it connected.
    */
-  void closeChannel(final Channel channel) {
+  void closeChannel(final Channel channel, final boolean wasInUse) {
     if (channel != null && !channel.eventLoop().isShutdown()) {
       final EndpointContext endpointContext = this.endpointContext.get();
       final long start = System.nanoTime();
+      final Duration uptime = Duration.ofNanos(start - lastConnectedAt);
+      // Best-effort: the caller knows why, but doesn't say.
+      final String reason = Boolean.FALSE.equals(isTargetInTopologyOrNull(endpointContext))
+        ? "node is no longer in the topology"
+        : "closed by the SDK";
 
       channel.disconnect().addListener(future -> {
         Duration latency = Duration.ofNanos(System.nanoTime() - start);
         state.transition(EndpointState.DISCONNECTED);
         state.close();
         if (future.isSuccess()) {
-          endpointContext.environment().eventBus().publish(
-            new EndpointDisconnectedEvent(latency, endpointContext)
+          if (channel == reportedDisconnect) {
+            return;
+          }
+          endpointContext.environment().eventBus().publish(wasInUse
+            ? new EndpointDisconnectedEvent(latency, endpointContext, uptime, reason)
+            : new EndpointDisconnectedEvent(latency, endpointContext)
           );
         } else {
           endpointContext.environment().eventBus().publish(

@@ -38,6 +38,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 
+import static com.couchbase.client.core.io.netty.HandlerUtils.closeWithReason;
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.bodyAsBytes;
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.decodeStatus;
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.noCas;
@@ -136,28 +137,56 @@ public class AuthenticationRefreshHandler extends ChannelInboundHandlerAdapter {
         }
 
         log.warn("Failed to write authentication refresh request to channel. Closing channel: {}", redactSystem(ctx.channel()), it.cause());
-        ctx.channel().close();
+        closeWithReason(ctx, "closed by the SDK (failed to send the reauthentication request)");
       });
 
     req.response()
       .thenAccept(response -> {
         if (!response.status().success()) {
-          log.warn(describeFailure(identity, params, response));
-          ctx.channel().close();
+          // The unexpected disconnect line gives this as its reason, so this line is only for more detail.
+          log.debug(describeFailure(identity, params, response));
+          closeWithReason(ctx, describeReason(identity, params, response));
         } else {
           log.debug("Authentication refresh succeeded for channel {}", redactSystem(ctx.channel()));
         }
       })
       .exceptionally(t -> {
         log.error("Authentication refresh threw an exception; closing channel {}", redactSystem(ctx.channel()), t);
-        ctx.channel().close();
+        closeWithReason(ctx, "closed by the SDK (reauthentication failed: " + t + ")");
         throw propagate(t);
       });
   }
 
+  // The reason given on the unexpected disconnect line.  Never throws.
+  private static String describeReason(String identity, SingleStepSaslAuthParameters params, SingleStepAuthResponse response) {
+    try {
+      StringBuilder sb = new StringBuilder()
+        .append("reauthentication failed for ").append(identity)
+        .append(" using ").append(params.mechanism().mech())
+        .append(": ");
+      appendStatusAndDetails(sb, response);
+      return sb.toString();
+    } catch (Throwable t) {
+      return "reauthentication failed with status 0x" + Integer.toHexString(response.statusCode & 0xFFFF);
+    }
+  }
+
+  private static void appendStatusAndDetails(StringBuilder sb, SingleStepAuthResponse response) {
+    MemcacheProtocol.Status status = MemcacheProtocol.Status.of(response.statusCode);
+    sb.append(status == null ? "unknown status" : status.name())
+      .append(String.format(" (0x%02X)", response.statusCode));
+    if (response.details != null) {
+      if (response.details.reference() != null) {
+        sb.append(", server ref ").append(response.details.reference());
+      }
+      if (response.details.context() != null) {
+        sb.append(", server context ").append(response.details.context());
+      }
+    }
+  }
+
   private String describeFailure(String identity, SingleStepSaslAuthParameters params, SingleStepAuthResponse response) {
     try {
-      MemcacheProtocol.Status status = MemcacheProtocol.Status.of(response.statusCode);
       StringBuilder sb = new StringBuilder()
         .append("KV reauthentication failed for ").append(identity)
         .append(" using ").append(params.mechanism().mech())
@@ -165,16 +194,8 @@ public class AuthenticationRefreshHandler extends ChannelInboundHandlerAdapter {
         .append(endpointContext.environment().securityConfig().tlsEnabled() ? " (TLS)" : " (no TLS)");
       endpointContext.bucket().ifPresent(bucket -> sb.append(" for bucket [").append(redactMeta(bucket)).append("]"));
       sb.append(", id ").append(ctx.channel().attr(ChannelAttributes.CHANNEL_ID_KEY).get())
-        .append(": ").append(status == null ? "unknown status" : status.name())
-        .append(String.format(" (0x%02X)", response.statusCode));
-      if (response.details != null) {
-        if (response.details.reference() != null) {
-          sb.append(", server ref ").append(response.details.reference());
-        }
-        if (response.details.context() != null) {
-          sb.append(", server context ").append(response.details.context());
-        }
-      }
+        .append(": ");
+      appendStatusAndDetails(sb, response);
       return sb.append("; closing connection").toString();
     } catch (Throwable t) {
       return "KV reauthentication failed with status 0x" + Integer.toHexString(response.statusCode & 0xFFFF)
