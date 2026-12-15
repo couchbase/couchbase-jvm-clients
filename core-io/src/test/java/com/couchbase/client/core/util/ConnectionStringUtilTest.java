@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Set;
 
 import static com.couchbase.client.core.util.CbCollections.setOf;
+import static com.couchbase.client.core.util.ConnectionStringUtil.stripDnsSrvPrefix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class ConnectionStringUtilTest {
@@ -92,4 +93,13 @@ class ConnectionStringUtilTest {
     assertEquals(expected, actual);
   }
 
+
+  @Test
+  void stripDnsSrvPrefixRemovesOnlyALeadingPrefix() {
+    assertEquals("example.com", stripDnsSrvPrefix("_couchbase._tcp.example.com"));
+    assertEquals("example.com", stripDnsSrvPrefix("_couchbases._tcp.example.com"));
+    assertEquals("example.com", stripDnsSrvPrefix("example.com"));
+    assertEquals("a._couchbase._tcp.example.com", stripDnsSrvPrefix("a._couchbase._tcp.example.com"));
+    assertEquals("_couchbase._tcp.example.com", stripDnsSrvPrefix("_couchbase._tcp._couchbase._tcp.example.com"));
+  }
 }

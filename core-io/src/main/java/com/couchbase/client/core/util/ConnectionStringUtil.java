@@ -72,17 +72,9 @@ public class ConnectionStringUtil {
   public static Set<SeedNode> seedNodesFromConnectionString(final ConnectionString connectionString, final boolean dnsSrvEnabled,
                                                             final boolean tlsEnabled, final EventBus eventBus) {
     if (dnsSrvEnabled && connectionString.isValidDnsSrv()) {
-      String srvHostname = connectionString.hosts().get(0).host();
+      String srvHostname = stripDnsSrvPrefix(connectionString.hosts().get(0).host());
       NanoTimestamp start = NanoTimestamp.now();
       try {
-        // Technically a hostname with the _couchbase._tcp. (and the tls equivalent) does not qualify for
-        // a connection string, but we can be good citizens and remove it so the user can still bootstrap.
-        if (srvHostname.startsWith(DnsSrv.DEFAULT_DNS_SERVICE)) {
-          srvHostname = srvHostname.replace(DnsSrv.DEFAULT_DNS_SERVICE, "");
-        } else if (srvHostname.startsWith(DnsSrv.DEFAULT_DNS_SECURE_SERVICE)) {
-          srvHostname = srvHostname.replace(DnsSrv.DEFAULT_DNS_SECURE_SERVICE, "");
-        }
-
         final List<String> foundNodes = fromDnsSrvOrThrowIfTlsRequired(srvHostname, tlsEnabled);
         if (foundNodes.isEmpty()) {
           throw new IllegalStateException("The loaded DNS SRV list from " + srvHostname + " is empty!");
@@ -124,6 +116,19 @@ public class ConnectionStringUtil {
       eventBus.publish(new DnsSrvLookupDisabledEvent(dnsSrvEnabled, connectionString.isValidDnsSrv()));
       return populateSeedsFromConnectionString(connectionString);
     }
+  }
+
+  // Technically a hostname with the _couchbase._tcp. (and the tls equivalent) does not qualify for
+  // a connection string, but we can be good citizens and remove it so the user can still bootstrap.
+  @Stability.Internal
+  public static String stripDnsSrvPrefix(String hostname) {
+    if (hostname.startsWith(DnsSrv.DEFAULT_DNS_SERVICE)) {
+      return hostname.substring(DnsSrv.DEFAULT_DNS_SERVICE.length());
+    }
+    if (hostname.startsWith(DnsSrv.DEFAULT_DNS_SECURE_SERVICE)) {
+      return hostname.substring(DnsSrv.DEFAULT_DNS_SECURE_SERVICE.length());
+    }
+    return hostname;
   }
 
   /**
