@@ -46,6 +46,7 @@ import com.couchbase.client.core.io.netty.HttpProtocol;
 import com.couchbase.client.core.io.netty.kv.ChannelAttributes;
 import com.couchbase.client.core.msg.CancellationReason;
 import com.couchbase.client.core.msg.HttpRequest;
+import com.couchbase.client.core.msg.RequestContext;
 import com.couchbase.client.core.msg.ResponseStatus;
 import com.couchbase.client.core.msg.chunk.ChunkHeader;
 import com.couchbase.client.core.msg.chunk.ChunkRow;
@@ -172,6 +173,7 @@ public abstract class ChunkedMessageHandler
 
     try {
       currentRequest = (REQ) msg;
+      currentRequest.context().enterPhase(RequestContext.Phase.SDK);
       FullHttpRequest encoded = currentRequest.encode();
       encoded.headers().set(HttpHeaderNames.HOST, remoteHost);
       encoded.headers().set(HttpHeaderNames.USER_AGENT, endpointContext.environment().userAgent().formattedLong());
