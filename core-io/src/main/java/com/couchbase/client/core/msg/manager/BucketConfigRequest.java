@@ -53,6 +53,11 @@ public class BucketConfigRequest extends BaseManagerRequest<BucketConfigResponse
   }
 
   @Override
+  public boolean housekeeping() {
+    return true;
+  }
+
+  @Override
   public FullHttpRequest encode() {
     FullHttpRequest request = new DefaultFullHttpRequest(
       HttpVersion.HTTP_1_1,

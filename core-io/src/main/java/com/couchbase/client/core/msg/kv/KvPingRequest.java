@@ -46,6 +46,11 @@ public class KvPingRequest extends NoopRequest implements TargetedRequest {
   }
 
   @Override
+  public boolean housekeeping() {
+    return false;
+  }
+
+  @Override
   public NodeIdentifier target() {
     return target;
   }
