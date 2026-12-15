@@ -35,6 +35,7 @@ import java.util.Queue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLongFieldUpdater;
 import java.util.concurrent.atomic.LongAdder;
 
 // Records operations for one service.
@@ -157,6 +158,12 @@ final class ServiceOperationRecorder {
     }
   }
 
+  // Requests that weren't sampled: counted only.  A cumulative per-thread counter, single writer, so no locked ops.
+  void countUnsampled(long attempts) {
+    PerThreadRecorder s = thisThread.get();
+    PerThreadRecorder.UNSAMPLED.lazySet(s, s.unsampled + attempts);
+  }
+
   // An error the user sees: see PeriodicStatsCollector.recordError.  Not hot: errors only.
   void recordError(String errorName) {
     errors.computeIfAbsent(errorName, k -> new LongAdder()).increment();
@@ -191,6 +198,9 @@ final class ServiceOperationRecorder {
         it.remove();
       }
       opsDelta += b.ops;
+      long unsampled = s.unsampled;
+      opsDelta += unsampled - s.unsampledHarvested;
+      s.unsampledHarvested = unsampled;
       client.add(b.client, b.clientMax, b.clientMaxMillis);
       if (b.server != null) {
         server.add(b.server, b.serverMax, 0);
@@ -284,12 +294,18 @@ final class ServiceOperationRecorder {
   }
 
   private static final class PerThreadRecorder {
+    static final AtomicLongFieldUpdater<PerThreadRecorder> UNSAMPLED =
+      AtomicLongFieldUpdater.newUpdater(PerThreadRecorder.class, "unsampled");
+
     // The owning thread: once it has terminated, harvest() removes this.
     final Thread thread;
     final WriterReaderPhaser phaser = new WriterReaderPhaser();
     volatile SubWindowTally active;
+    // Requests not sampled, cumulative: see countUnsampled.
+    volatile long unsampled;
     // Only touched by harvest().
     SubWindowTally spare;
+    long unsampledHarvested;
 
     PerThreadRecorder(Thread thread, boolean srvReported) {
       this.thread = thread;
