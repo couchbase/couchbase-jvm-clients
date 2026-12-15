@@ -237,12 +237,14 @@ class RangeScanOrchestratorTest {
     ));
     assertEquals(expected, onlySpanNamed(tracer, TracingIdentifiers.SPAN_RANGE_SCAN).attributes);
 
-    for (RecordingRequestTracer.RecordedSpan createSpan : tracer.spansNamed(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CREATE)) {
+    List<RecordingRequestTracer.RecordedSpan> createSpans = tracer.spansNamed(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CREATE);
+    for (short partition = 0; partition < 4; partition++) {
+      RecordingRequestTracer.RecordedSpan createSpan = createSpans.get(partition);
       assertEquals(
         mapOf(
           "scan_type", "sampling",
           "limit", 100L,
-          "seed", 42L,
+          "seed", RangeScanOrchestrator.seedForPartition(42L, partition),
           "without_content", false
         ),
         withoutCommonKvAttributes(createSpan.attributes)
@@ -250,20 +252,20 @@ class RangeScanOrchestratorTest {
     }
   }
 
+  /**
+   * If partitions shared a seed, the server would select items at the same positions in each,
+   * and sometimes select nothing from any of them. The server uses only the low 32 bits of the seed.
+   */
   @Test
-  void samplingScanUsesOneSeedForEveryPartitionWhenUserGivesNone() {
-    RecordingRequestTracer tracer = new RecordingRequestTracer();
-    OrchestratorProxy orchestrator = new OrchestratorProxy(ENVIRONMENT, true, partitionsWithItems(4, 3), Duration.ZERO, tracer);
-
-    orchestrator.runSamplingScan(new TestSamplingScan(100), new TestScanOptions());
-
-    Object seed = onlySpanNamed(tracer, TracingIdentifiers.SPAN_RANGE_SCAN).attributes.get("seed");
-    assertTrue(seed instanceof Long && (Long) seed >= 0, "range_scan span should record a non-negative seed, but got: " + seed);
-
-    List<RecordingRequestTracer.RecordedSpan> createSpans = tracer.spansNamed(TracingIdentifiers.SPAN_REQUEST_KV_RANGE_SCAN_CREATE);
-    assertEquals(4, createSpans.size());
-    for (RecordingRequestTracer.RecordedSpan createSpan : createSpans) {
-      assertEquals(seed, createSpan.attributes.get("seed"));
+  void partitionSeedsAreNonNegativeAndDifferInLow32Bits() {
+    for (long scanSeed : new long[]{0, 1, 42, 1L << 32, Long.MAX_VALUE}) {
+      Set<Integer> low32Bits = new HashSet<>();
+      for (short partition = 0; partition < 1024; partition++) {
+        long seed = RangeScanOrchestrator.seedForPartition(scanSeed, partition);
+        assertTrue(seed >= 0, "seed should not be negative: " + seed);
+        low32Bits.add((int) seed);
+      }
+      assertEquals(1024, low32Bits.size());
     }
   }
 

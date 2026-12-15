@@ -171,8 +171,7 @@ public class RangeScanOrchestrator {
     return Flux.defer(() -> {
       CoreKvParamValidators.validateScanParams(samplingScan, options);
 
-      // Pick the seed once, so every partition samples with the same seed and the span can record it.
-      // The server drops the connection if the seed is negative, so clear the sign bit.
+      // Pick the scan's seed once, so the span can record it. Each partition's seed is derived from it.
       long seed = samplingScan.seed().orElseGet(() -> ThreadLocalRandom.current().nextLong()) & Long.MAX_VALUE;
 
       RequestSpan scanSpan = newScanSpan(options);
@@ -191,7 +190,7 @@ public class RangeScanOrchestrator {
           true,
           (partition, ignored, partitionSpan) -> RangeScanCreateRequest.forSamplingScan(
             samplingScan,
-            seed,
+            seedForPartition(seed, partition),
             options,
             partition,
             core.context(),
@@ -204,6 +203,29 @@ public class RangeScanOrchestrator {
         .doOnError(scan::recordError)
         .transform(scan::releaseWhenDone);
     });
+  }
+
+  /**
+   * Returns the seed to send to the server when sampling the given partition.
+   * <p>
+   * The server selects each of a partition's items with probability (limit / item count),
+   * using a random number generator initialized with the seed. If every partition had the same seed,
+   * they would all select items at the same positions. If one partition selected nothing, so would
+   * almost all the others, and the scan would return fewer items than the limit.
+   * <p>
+   * The seeds must differ in their low 32 bits, since the server ignores the rest.
+   *
+   * @param scanSeed The seed for the whole scan. Must not be negative.
+   * @return A non-negative seed, since the server drops the connection if the seed is negative.
+   */
+  static long seedForPartition(
+    long scanSeed,
+    short partition
+  ) {
+    // A partition ID is at most 10 bits, so this puts it in the highest of the 32 bits the server uses.
+    // Don't shift further, or the server ignores part of the ID. Without the shift, scans with
+    // similar seeds (like 1 and 2) would use the same set of partition seeds, just in a different order.
+    return scanSeed ^ ((long) partition << 22);
   }
 
   /**
