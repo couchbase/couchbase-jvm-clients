@@ -18,6 +18,9 @@ package com.couchbase.client.core.cnc.events.endpoint;
 
 import com.couchbase.client.core.cnc.AbstractEvent;
 import com.couchbase.client.core.endpoint.EndpointContext;
+import com.couchbase.client.core.service.ServiceType;
+import com.couchbase.client.core.util.CbDurations;
+import reactor.util.annotation.Nullable;
 
 import java.time.Duration;
 
@@ -28,6 +31,9 @@ import java.time.Duration;
  */
 public class EndpointDisconnectedEvent extends AbstractEvent {
 
+  private final @Nullable Duration uptime;
+  private final @Nullable String reason;
+
   /**
    * Creates a new endpoint disconnected event.
    *
@@ -36,10 +42,31 @@ public class EndpointDisconnectedEvent extends AbstractEvent {
    */
   public EndpointDisconnectedEvent(final Duration duration, final EndpointContext context) {
     super(Severity.DEBUG, Category.ENDPOINT, duration, context);
+    this.uptime = null;
+    this.reason = null;
+  }
+
+  /**
+   * Creates a new endpoint disconnected event, for a connection that was in use.
+   *
+   * @param duration how long closing took.
+   * @param context the context.
+   * @param uptime how long the connection was up.
+   * @param reason why the SDK closed it.
+   */
+  public EndpointDisconnectedEvent(final Duration duration, final EndpointContext context,
+                                   final Duration uptime, final String reason) {
+    // KV connections should stay up, so closing one is significant.  HTTP connections come and go.
+    super(context.serviceType() == ServiceType.KV ? Severity.INFO : Severity.DEBUG, Category.ENDPOINT, duration, context);
+    this.uptime = uptime;
+    this.reason = reason;
   }
 
   @Override
   public String description() {
-    return "Endpoint disconnected successfully";
+    if (uptime == null) {
+      return "Endpoint disconnected successfully";
+    }
+    return "Closed after " + CbDurations.formatForLog(uptime) + ": " + reason;
   }
 }

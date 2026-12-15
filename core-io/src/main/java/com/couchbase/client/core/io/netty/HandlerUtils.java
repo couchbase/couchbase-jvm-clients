@@ -17,8 +17,10 @@
 package com.couchbase.client.core.io.netty;
 
 import com.couchbase.client.core.cnc.events.io.ChannelClosedProactivelyEvent;
+import com.couchbase.client.core.deps.io.netty.channel.ChannelFuture;
 import com.couchbase.client.core.deps.io.netty.channel.ChannelHandlerContext;
 import com.couchbase.client.core.io.IoContext;
+import com.couchbase.client.core.io.netty.kv.ChannelAttributes;
 
 /**
  * Various netty IO handler utilities.
@@ -38,9 +40,15 @@ public class HandlerUtils {
    */
   public static void closeChannelWithReason(final IoContext ioContext, final ChannelHandlerContext ctx,
                                             final ChannelClosedProactivelyEvent.Reason reason) {
-    ctx.channel().close().addListener(v ->
+    closeWithReason(ctx, "closed by the SDK (" + reason + ")").addListener(v ->
       ioContext.environment().eventBus().publish(new ChannelClosedProactivelyEvent(ioContext, reason))
     );
+  }
+
+  // Closes the channel, giving the reason that the unexpected disconnect line shows.
+  public static ChannelFuture closeWithReason(final ChannelHandlerContext ctx, final String reason) {
+    ctx.channel().attr(ChannelAttributes.CLOSE_REASON_KEY).set(reason);
+    return ctx.channel().close();
   }
 
 }

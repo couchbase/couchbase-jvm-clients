@@ -87,4 +87,11 @@ public class ChannelAttributes {
   static final AttributeKey<String> BUCKET_UUID_KEY =
     AttributeKey.newInstance("BucketUuid");
 
+  /**
+   * Why the SDK closed the channel in response to an error (e.g. reauthentication failing), if it did.
+   * Set just before closing, and given as the reason on the unexpected disconnect line.
+   */
+  public static final AttributeKey<String> CLOSE_REASON_KEY =
+    AttributeKey.newInstance("CloseReason");
+
 }

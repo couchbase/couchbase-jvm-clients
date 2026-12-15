@@ -19,6 +19,7 @@ package com.couchbase.client.core.cnc.events.io;
 import com.couchbase.client.core.cnc.AbstractEvent;
 import com.couchbase.client.core.cnc.Context;
 
+import java.io.IOException;
 import java.time.Duration;
 
 public class GenericFailureDetectedEvent extends AbstractEvent {
@@ -26,7 +27,9 @@ public class GenericFailureDetectedEvent extends AbstractEvent {
   private final Throwable throwable;
 
   public GenericFailureDetectedEvent(final Context context, final Throwable throwable) {
-    super(Severity.WARN, Category.IO, Duration.ZERO, context);
+    // An IOException (e.g. a connection reset) closes the channel, and the disconnect line gives the error.
+    // Others may leave the channel open, with a request incomplete, so they stay visible.
+    super(throwable instanceof IOException ? Severity.DEBUG : Severity.WARN, Category.IO, Duration.ZERO, context);
     this.throwable = throwable;
   }
 

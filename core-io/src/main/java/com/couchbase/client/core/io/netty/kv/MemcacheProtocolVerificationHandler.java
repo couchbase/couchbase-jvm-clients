@@ -26,6 +26,7 @@ import com.couchbase.client.core.deps.io.netty.channel.ChannelHandlerContext;
 import com.couchbase.client.core.deps.io.netty.channel.ChannelPromise;
 import com.couchbase.client.core.deps.io.netty.util.ReferenceCountUtil;
 
+import static com.couchbase.client.core.io.netty.HandlerUtils.closeWithReason;
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.verifyRequest;
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.verifyResponse;
 
@@ -108,7 +109,7 @@ public class MemcacheProtocolVerificationHandler extends ChannelDuplexHandler {
       ioContext,
       packet
     ));
-    ctx.close();
+    closeWithReason(ctx, "closed by the SDK (invalid packet)");
   }
 
 }

@@ -198,10 +198,7 @@ public abstract class NonChunkedHttpMessageHandler extends ChannelDuplexHandler 
         endpoint.decrementOutstandingRequests();
       }
       eventBus.publish(new InvalidRequestDetectedEvent(ioContext, serviceType, msg));
-      ctx.channel().close().addListener(f -> eventBus.publish(new ChannelClosedProactivelyEvent(
-        ioContext,
-        ChannelClosedProactivelyEvent.Reason.INVALID_REQUEST_DETECTED)
-      ));
+      closeChannelWithReason(ioContext, ctx, ChannelClosedProactivelyEvent.Reason.INVALID_REQUEST_DETECTED);
     }
   }
 
