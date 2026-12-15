@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 import static com.couchbase.client.core.io.netty.kv.sasl.SaslHelper.platformHasSaslPlain;
+import static com.couchbase.client.core.logging.RedactableArgument.redactUser;
 import static com.couchbase.client.core.util.CbCollections.setCopyOf;
 import static com.couchbase.client.core.util.CbCollections.setOf;
 import static com.couchbase.client.core.util.Validators.notNull;
@@ -51,6 +52,7 @@ public class PasswordAuthenticator implements Authenticator {
   private final Supplier<UsernameAndPassword> usernameAndPassword;
   private final Set<SaslMechanism> allowedSaslMechanisms;
   private final @Nullable String cachedHttpAuthHeader;
+  private final boolean dynamicCredentials;
 
   /**
    * Creates a new {@link Builder} which allows to customize this authenticator.
@@ -130,7 +132,16 @@ public class PasswordAuthenticator implements Authenticator {
     this.usernameAndPassword = builder.resolveUsernameAndPasswordSupplier();
 
     // Only pre-compute the HTTP header if we get static credentials
-    cachedHttpAuthHeader = builder.dynamicCredentials ? null : encodeAuthHttpHeader(this.usernameAndPassword.get());
+    this.dynamicCredentials = builder.dynamicCredentials;
+    cachedHttpAuthHeader = dynamicCredentials ? null : encodeAuthHttpHeader(this.usernameAndPassword.get());
+  }
+
+  @Stability.Internal
+  @Override
+  public String identityForLogging() {
+    // Not for dynamic credentials, to avoid calling user-supplied code.
+    String username = dynamicCredentials ? null : usernameAndPassword.get().username();
+    return username == null ? "dynamic credentials" : "user [" + redactUser(username) + "]";
   }
 
   @Override

@@ -17,6 +17,8 @@
 package com.couchbase.client.core.env;
 
 import com.couchbase.client.core.annotation.SinceCouchbase;
+import com.couchbase.client.core.annotation.Stability;
+import com.couchbase.client.core.deps.com.fasterxml.jackson.databind.JsonNode;
 import com.couchbase.client.core.deps.com.fasterxml.jackson.databind.node.ObjectNode;
 import com.couchbase.client.core.deps.io.netty.channel.ChannelPipeline;
 import com.couchbase.client.core.endpoint.EndpointContext;
@@ -26,7 +28,9 @@ import com.couchbase.client.core.io.netty.kv.sasl.OauthBearerSaslClient;
 import com.couchbase.client.core.io.netty.kv.sasl.SingleStepSaslAuthParameters;
 import com.couchbase.client.core.json.Mapper;
 import org.jspecify.annotations.NullMarked;
+import org.jspecify.annotations.Nullable;
 
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
@@ -96,6 +100,11 @@ public class JwtAuthenticator implements Authenticator {
       }
     }
 
+    @Nullable Instant expiry() {
+      JsonNode exp = payload.get("exp");
+      return exp != null && exp.canConvertToLong() ? Instant.ofEpochSecond(exp.longValue()) : null;
+    }
+
     @Override
     public String toString() {
       long expiryEpochSeconds = payload.path("exp").longValue();
@@ -140,6 +149,17 @@ public class JwtAuthenticator implements Authenticator {
   @Override
   public String getAuthHeaderValue() {
     return authHeaderValue;
+  }
+
+  @Stability.Internal
+  @Override
+  public String identityForLogging() {
+    try {
+      Instant expiry = jwt.expiry();
+      return expiry == null ? "JWT" : "JWT (expires " + expiry + ")";
+    } catch (DateTimeException e) {
+      return "JWT (exp " + jwt.payload.path("exp") + ")";
+    }
   }
 
   @Override

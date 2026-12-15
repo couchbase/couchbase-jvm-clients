@@ -1244,6 +1244,7 @@ public class Core implements CoreCouchbaseOps, AutoCloseable {
     requireSameClass(authenticator.wrapped(), newAuthenticator);
 
     this.authenticator.setDelegate(newAuthenticator);
+    logger.info("Credentials updated: {}", newAuthenticator.identityForLogging());
     if (newAuthenticator.getSingleStepSaslAuthParameters() != null) {
       authenticationRefreshTriggers.publish(AuthenticationRefreshTrigger.INSTANCE);
     }
