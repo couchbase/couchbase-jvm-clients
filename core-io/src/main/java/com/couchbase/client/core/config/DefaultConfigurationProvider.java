@@ -501,14 +501,15 @@ public class DefaultConfigurationProvider implements ConfigurationProvider {
         ConfigIgnoredEvent.Reason.PARSE_FAILURE,
         Optional.of(ex),
         Optional.of(topologyJson),
-        Optional.ofNullable(bucketName)
+        Optional.ofNullable(bucketName),
+        origin
       ));
       return;
     }
 
     synchronized (this) {
       try {
-        final boolean globalTopologyApplied = checkAndApplyGlobalTopology(topology, forceApply);
+        final boolean globalTopologyApplied = checkAndApplyGlobalTopology(topology, topologyJson, origin, forceApply);
         log.debug("{} global topology revision {} from origin {}",
           globalTopologyApplied ? "Applying" : "Ignoring",
           topology.revision(),
@@ -519,7 +520,7 @@ public class DefaultConfigurationProvider implements ConfigurationProvider {
         if (!(topology instanceof ClusterTopologyWithBucket)) {
           bucketTopologyApplied = false;
         } else {
-          bucketTopologyApplied = checkAndApplyBucketTopology(topology.requireBucket(), forceApply);
+          bucketTopologyApplied = checkAndApplyBucketTopology(topology.requireBucket(), topologyJson, origin, forceApply);
 
           log.debug("{} bucket topology revision {} for bucket [{}] from origin {}",
             bucketTopologyApplied ? "Applying" : "Ignoring",
@@ -697,9 +698,11 @@ public class DefaultConfigurationProvider implements ConfigurationProvider {
    * Applies the given topology if it is newer than the current topology, or if forceApply is true.
    *
    * @param newConfig the proposed topology to consider.
+   * @param rawJson the config JSON as received from the server, for logging.
+   * @param origin the node the config came from, for logging.
    * @return true if the proposed topology was applied.
    */
-  private synchronized boolean checkAndApplyBucketTopology(final ClusterTopologyWithBucket newConfig, final boolean forceApply) {
+  private synchronized boolean checkAndApplyBucketTopology(final ClusterTopologyWithBucket newConfig, final String rawJson, final String origin, final boolean forceApply) {
     final String name = newConfig.bucket().name();
 
     ClusterTopologyWithBucket previous = currentConfig.bucketTopology(name);
@@ -717,7 +720,7 @@ public class DefaultConfigurationProvider implements ConfigurationProvider {
 
     BucketConfig legacy = LegacyConfigHelper.toLegacyBucketConfig(newConfig);
     eventBus.publish(new BucketConfigUpdatedEvent(core.context(), legacy));
-    TopologyChangeLogger.logChange(currentConfig.bucketConfig(name), legacy);
+    TopologyChangeLogger.logChange(currentConfig.bucketConfig(name), legacy, rawJson, origin);
     currentConfig.setBucketConfig(newConfig);
 
     return true;
@@ -732,9 +735,11 @@ public class DefaultConfigurationProvider implements ConfigurationProvider {
    * Applies the given topology if it is newer than the current topology, or if forceApply is true.
    *
    * @param topology the proposed topology to consider.
+   * @param rawJson the config JSON as received from the server, for logging.
+   * @param origin the node the config came from, for logging.
    * @return true if the proposed topology was applied.
    */
-  private synchronized boolean checkAndApplyGlobalTopology(final ClusterTopology topology, final boolean forceApply) {
+  private synchronized boolean checkAndApplyGlobalTopology(final ClusterTopology topology, final String rawJson, final String origin, final boolean forceApply) {
     ClusterTopology previous = currentConfig.globalTopology();
     if (shouldIgnore(previous, topology, forceApply)) {
       return false;
@@ -742,7 +747,10 @@ public class DefaultConfigurationProvider implements ConfigurationProvider {
 
     GlobalConfig legacy = new GlobalConfig(topology);
     eventBus.publish(new GlobalConfigUpdatedEvent(core.context(), legacy));
-    TopologyChangeLogger.logChange(currentConfig.globalConfig(), legacy);
+    String fromBucket = topology instanceof ClusterTopologyWithBucket
+      ? ((ClusterTopologyWithBucket) topology).bucket().name()
+      : null;
+    TopologyChangeLogger.logChange(currentConfig.globalConfig(), legacy, rawJson, origin, fromBucket);
     currentConfig.setGlobalConfig(topology);
     updateSeedNodeList(topology);
     return true;

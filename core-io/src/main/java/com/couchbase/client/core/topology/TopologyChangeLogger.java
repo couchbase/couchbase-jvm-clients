@@ -29,9 +29,8 @@ import java.util.Objects;
 import java.util.Set;
 
 import static com.couchbase.client.core.logging.RedactableArgument.redactSystem;
-import static com.couchbase.client.core.logging.RedactableArgument.redactUser;
+import static com.couchbase.client.core.logging.RedactableArgument.redactMeta;
 import static com.couchbase.client.core.util.CbCollections.setOf;
-
 /**
  * Logs cluster and bucket configuration changes at INFO when they're meaningful
  * to a user, otherwise at DEBUG.
@@ -44,9 +43,9 @@ public class TopologyChangeLogger {
   private static final Logger log = LoggerFactory.getLogger(TopologyChangeLogger.class);
 
   private enum GlobalChange {
-    PORT_INFOS,
+    NODES,
     CLUSTER_CAPABILITIES,
-    CLUSTER_IDENT,
+    CLUSTER_IDENTITY,
   }
 
   private enum BucketChange {
@@ -54,47 +53,51 @@ public class TopologyChangeLogger {
     BUCKET_CAPABILITIES,
     CLUSTER_CAPABILITIES,
     LOCATOR,
-    TYPE,
-    TAINTED,
+    BUCKET_TYPE,
+    BUCKET_UUID,
     FAST_FORWARD_MAP,
-    NUMBER_OF_REPLICAS,
-    NUMBER_OF_PARTITIONS,
+    NUM_REPLICAS,
+    NUM_PARTITIONS,
     PARTITION_MAP,
   }
 
   private TopologyChangeLogger() {
   }
 
-  public static void logChange(@Nullable GlobalConfig previous, GlobalConfig applied) {
+  // fromBucket is set if the global config was derived from a bucket config.  The raw JSON is not logged then,
+  // as the bucket config's log line will include it.
+  public static void logChange(@Nullable GlobalConfig previous, GlobalConfig applied, String rawJson, String origin, @Nullable String fromBucket) {
     try {
       String label = "global cluster topology";
+      String detailFormat = fromBucket == null ? ": {}" : ", from config for bucket [{}]";
+      Object detail = fromBucket == null ? redactSystem(rawJson) : redactMeta(fromBucket);
 
       if (previous == null) {
-        log.info("Saw {} for the first time, at revision {}: {}",
-                label, applied.version(), redactSystem(applied));
+        log.info("Saw {} for the first time, at revision {}, from {}" + detailFormat,
+                label, applied.version(), redactSystem(origin), detail);
         return;
       }
 
       Set<GlobalChange> changes = diff(previous, applied);
       boolean meaningful = !changes.isEmpty();
-      String msg = "Change to {} (revision {} -> {}) {}: {}";
+      String msg = "Change to {} (revision {} -> {}) {} from {}" + detailFormat;
       if (meaningful) {
-        log.info(msg, label, previous.version(), applied.version(), changes, redactSystem(applied));
+        log.info(msg, label, previous.version(), applied.version(), changes, redactSystem(origin), detail);
       } else {
-        log.debug(msg, label, previous.version(), applied.version(), changes, redactSystem(applied));
+        log.debug(msg, label, previous.version(), applied.version(), changes, redactSystem(origin), detail);
       }
     } catch (Throwable ignored) {
       // Silently discard.  Logging is non-essential.
     }
   }
 
-  public static void logChange(@Nullable BucketConfig previous, BucketConfig applied) {
+  public static void logChange(@Nullable BucketConfig previous, BucketConfig applied, String rawJson, String origin) {
     try {
-      String label = "topology for bucket [" + redactUser(applied.name()) + "]";
+      String label = "topology for bucket [" + redactMeta(applied.name()) + "]";
 
       if (previous == null) {
-        log.info("Saw {} for the first time, at revision {}: {}",
-                label, applied.version(), redactSystem(applied));
+        log.info("Saw {} for the first time, at revision {}, from {}: {}",
+                label, applied.version(), redactSystem(origin), redactSystem(rawJson));
         return;
       }
 
@@ -102,11 +105,11 @@ public class TopologyChangeLogger {
       // Config changes caused by partition map shuffling is very common during rebalances, and too expensive to
       // log at INFO.  Skip no-op changes too.
       boolean meaningful = !changes.isEmpty() && !changes.equals(setOf(BucketChange.PARTITION_MAP));
-      String msg = "Change to {} (revision {} -> {}) {}: {}";
+      String msg = "Change to {} (revision {} -> {}) {} from {}: {}";
       if (meaningful) {
-        log.info(msg, label, previous.version(), applied.version(), changes, redactSystem(applied));
+        log.info(msg, label, previous.version(), applied.version(), changes, redactSystem(origin), redactSystem(rawJson));
       } else {
-        log.debug(msg, label, previous.version(), applied.version(), changes, redactSystem(applied));
+        log.debug(msg, label, previous.version(), applied.version(), changes, redactSystem(origin), redactSystem(rawJson));
       }
     } catch (Throwable ignored) {
       // Silently discard.  Logging is non-essential.
@@ -115,30 +118,34 @@ public class TopologyChangeLogger {
 
   private static Set<GlobalChange> diff(GlobalConfig previous, GlobalConfig applied) {
     EnumSet<GlobalChange> changes = EnumSet.noneOf(GlobalChange.class);
-    if (!Objects.equals(previous.portInfos(), applied.portInfos())) changes.add(GlobalChange.PORT_INFOS);
+    if (!Objects.equals(previous.portInfos(), applied.portInfos())) changes.add(GlobalChange.NODES);
     if (!Objects.equals(previous.clusterCapabilities(), applied.clusterCapabilities()))
       changes.add(GlobalChange.CLUSTER_CAPABILITIES);
-    if (!Objects.equals(previous.clusterIdent(), applied.clusterIdent())) changes.add(GlobalChange.CLUSTER_IDENT);
+    if (!Objects.equals(previous.clusterIdent(), applied.clusterIdent())) changes.add(GlobalChange.CLUSTER_IDENTITY);
     return changes;
   }
 
   private static Set<BucketChange> diff(BucketConfig previous, BucketConfig applied) {
     EnumSet<BucketChange> changes = EnumSet.noneOf(BucketChange.class);
-    if (!Objects.equals(previous.nodes(), applied.nodes())) changes.add(BucketChange.NODES);
+    // NodeInfo has no server group, so compare the topology nodes too.
+    if (!Objects.equals(previous.nodes(), applied.nodes())
+      || !Objects.equals(previous.asClusterTopology().nodes(), applied.asClusterTopology().nodes())) {
+      changes.add(BucketChange.NODES);
+    }
     if (!Objects.equals(previous.bucketCapabilities(), applied.bucketCapabilities()))
       changes.add(BucketChange.BUCKET_CAPABILITIES);
     if (!Objects.equals(previous.clusterCapabilities(), applied.clusterCapabilities()))
       changes.add(BucketChange.CLUSTER_CAPABILITIES);
     if (!Objects.equals(previous.locator(), applied.locator())) changes.add(BucketChange.LOCATOR);
-    if (!Objects.equals(previous.type(), applied.type())) changes.add(BucketChange.TYPE);
-    if (previous.tainted() != applied.tainted()) changes.add(BucketChange.TAINTED);
+    if (!Objects.equals(previous.type(), applied.type())) changes.add(BucketChange.BUCKET_TYPE);
+    if (!Objects.equals(previous.uuid(), applied.uuid())) changes.add(BucketChange.BUCKET_UUID);
     if (previous.hasFastForwardMap() != applied.hasFastForwardMap()) changes.add(BucketChange.FAST_FORWARD_MAP);
 
     if (previous instanceof CouchbaseBucketConfig && applied instanceof CouchbaseBucketConfig) {
       CouchbaseBucketConfig p = (CouchbaseBucketConfig) previous;
       CouchbaseBucketConfig a = (CouchbaseBucketConfig) applied;
-      if (p.numberOfReplicas() != a.numberOfReplicas()) changes.add(BucketChange.NUMBER_OF_REPLICAS);
-      if (p.numberOfPartitions() != a.numberOfPartitions()) changes.add(BucketChange.NUMBER_OF_PARTITIONS);
+      if (p.numberOfReplicas() != a.numberOfReplicas()) changes.add(BucketChange.NUM_REPLICAS);
+      if (p.numberOfPartitions() != a.numberOfPartitions()) changes.add(BucketChange.NUM_PARTITIONS);
       if (!partitionsToString(p).equals(partitionsToString(a))) changes.add(BucketChange.PARTITION_MAP);
     }
 
