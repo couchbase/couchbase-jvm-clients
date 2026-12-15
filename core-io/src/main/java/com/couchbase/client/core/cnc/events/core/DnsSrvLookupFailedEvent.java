@@ -16,9 +16,17 @@
 
 package com.couchbase.client.core.cnc.events.core;
 
+import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.cnc.AbstractEvent;
+import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
+import java.util.List;
+
+import static com.couchbase.client.core.logging.RedactableArgument.redactSystem;
+import static com.couchbase.client.core.util.CbThrowables.rootCause;
+import static java.util.Collections.emptyList;
+import static java.util.Objects.requireNonNull;
 
 /**
  * The client attempted a DNS SRV lookup but it failed.
@@ -27,15 +35,53 @@ public class DnsSrvLookupFailedEvent extends AbstractEvent {
 
   private final Throwable cause;
   private final Reason reason;
+  private final @Nullable String hostname;
+  private final List<String> recordNames;
+  private final @Nullable String evidence;
 
   public DnsSrvLookupFailedEvent(final Severity severity, final Duration duration, final Throwable cause, final Reason reason) {
+    this(severity, duration, cause, reason, null, emptyList(), null);
+  }
+
+  // evidence: why DNS SRV was expected to be used, as a sentence fragment (e.g. "This is a Capella hostname, which
+  // requires DNS SRV"), or null if there is none.
+  @Stability.Internal
+  public DnsSrvLookupFailedEvent(
+    final Severity severity,
+    final Duration duration,
+    final Throwable cause,
+    final Reason reason,
+    final @Nullable String hostname,
+    final List<String> recordNames,
+    final @Nullable String evidence
+  ) {
     super(severity, Category.CORE, duration, null);
     this.cause = cause;
     this.reason = reason;
+    this.hostname = hostname;
+    this.recordNames = requireNonNull(recordNames);
+    this.evidence = evidence;
   }
 
   @Override
   public String description() {
+    if (hostname != null) {
+      String records = redactSystem(String.join(", ", recordNames)).toString();
+      String outcome = outcome(reason, cause);
+
+      if (evidence != null) {
+        return "DNS SRV lookup for " + redactSystem(hostname) + " (" + records + "): " + outcome
+          + ", so treating it as a regular hostname.  " + evidence
+          + ", so bootstrap will likely fail.  Check DNS resolution from this machine.";
+      }
+      if (reason == Reason.NAME_NOT_FOUND) {
+        return "No DNS SRV record for " + redactSystem(hostname)
+          + " (" + records + ", " + outcome + "), so treating it as a regular hostname";
+      }
+      return "Treating " + redactSystem(hostname) + " as a regular hostname, as its DNS SRV lookup " + outcomeInWords(reason)
+        + " (" + records + ", " + outcome + ")";
+    }
+
     String cause = "";
     if (this.cause != null) {
       cause = " (" + this.cause.getMessage() + ")";
@@ -49,9 +95,37 @@ public class DnsSrvLookupFailedEvent extends AbstractEvent {
         " specify more than one hostname, or set the `io.enableDnsSrv` client setting to false.";
   }
 
+  // The RFC 0087 outcome: NO_RECORD, TIMEOUT, or ERROR with the underlying error.
+  @Stability.Internal
+  public static String outcome(Reason reason, @Nullable Throwable cause) {
+    return reason == Reason.NAME_NOT_FOUND ? "NO_RECORD"
+      : reason == Reason.TIMED_OUT ? "TIMEOUT"
+      : "ERROR: " + describeRootCause(cause);
+  }
+
+  // Completes "DNS SRV lookup ...".
+  @Stability.Internal
+  public static String outcomeInWords(Reason reason) {
+    return reason == Reason.NAME_NOT_FOUND ? "found no record"
+      : reason == Reason.TIMED_OUT ? "did not complete in time"
+      : "did not succeed";
+  }
+
+  private static String describeRootCause(@Nullable Throwable t) {
+    if (t == null) {
+      return "unknown";
+    }
+    Throwable root = rootCause(t);
+    return root.getMessage() == null
+      ? root.getClass().getSimpleName()
+      : root.getClass().getSimpleName() + ": " + root.getMessage();
+  }
+
   @Override
   public Throwable cause() {
-    return cause;
+    // The new-style lines describe the error inline, and have no stack trace, as falling back to the
+    // hostname is normal operation.
+    return hostname != null ? null : cause;
   }
 
   public Reason reason() {
