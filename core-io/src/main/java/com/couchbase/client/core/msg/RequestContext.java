@@ -420,6 +420,9 @@ public class RequestContext extends CoreContext {
     retryAttempts.incrementAndGet();
     this.lastRetryDuration = lastRetryDuration;
     closeAttempt();
+    if (periodicStats != null) {
+      periodicStats.recordRetry(reason);
+    }
     return this;
   }
 
