@@ -209,6 +209,12 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
       if (start == 0) {
         start = System.nanoTime();
       }
+      if (ctx.streamReading()) {
+        // Recorded at the end of the stream (RequestContext.streamEnded), with this callback time.
+        response.complete(result);
+        ctx.deferCompletion(System.nanoTime() - start);
+        return;
+      }
       ctx.requestCompleted(start);
       response.complete(result);
       recordCompletion(periodicStats, start);

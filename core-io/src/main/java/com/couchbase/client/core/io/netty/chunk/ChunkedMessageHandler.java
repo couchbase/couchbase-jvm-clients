@@ -234,6 +234,9 @@ public abstract class ChunkedMessageHandler
           if (!isSuccess()) {
             maybeCompleteResponseWithFailure();
           }
+          if (currentResponse != null) {
+            currentRequest.context().streamEnded();
+          }
           cleanupState();
           if (endpoint != null) {
             endpoint.markRequestCompletion();
@@ -266,6 +269,7 @@ public abstract class ChunkedMessageHandler
         CancellationReason.noMoreRetries(RetryReason.CHANNEL_CLOSED_WHILE_IN_FLIGHT),
         new CancellationErrorContext(currentRequest.context())
       ));
+      currentRequest.context().streamEnded();
     }
     if (currentRequest != null) {
       RetryOrchestrator.maybeRetry(ioContext, currentRequest, RetryReason.CHANNEL_CLOSED_WHILE_IN_FLIGHT);
@@ -309,6 +313,7 @@ public abstract class ChunkedMessageHandler
       convertedResponseStatus, header, chunkResponseParser.rows(), chunkResponseParser.trailer()
     );
     if (!currentRequest.completed()) {
+      currentRequest.context().streamStarted();
       currentRequest.succeed(currentResponse);
     } else {
       ioContext.environment().orphanReporter().report(currentRequest);
