@@ -94,6 +94,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+
 import static com.couchbase.client.core.logging.RedactableArgument.redactMeta;
 import static com.couchbase.client.core.logging.RedactableArgument.redactSystem;
 import static com.couchbase.client.core.util.CbStrings.toPaddedHexUpper;
@@ -511,7 +512,10 @@ public abstract class BaseEndpoint implements Endpoint {
             this.endpointContext.get().environment().eventBus().publish(new EndpointConnectedEvent(
               attempt.elapsed(),
               newContext,
-              ConnectTimings.toMap(channel)
+              ConnectTimings.toMap(channel),
+              attempt.number(),
+              ConnectAttempt.describeTls(channel),
+              ConnectAttempt.describeTimings(channel)
             ));
             this.endpointContext.set(newContext);
             this.circuitBreaker.reset();

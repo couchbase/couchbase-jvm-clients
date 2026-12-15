@@ -169,7 +169,7 @@ class BaseEndpointTest {
           assertEquals(Duration.ofMillis(10), event.duration());
           failedFound = true;
         } else if (event instanceof EndpointConnectedEvent) {
-          assertEquals(Event.Severity.DEBUG, event.severity());
+          assertEquals(Event.Severity.INFO, event.severity());
           assertTrue(event.duration().toNanos() > 0);
           successFound = true;
         }
@@ -243,20 +243,20 @@ class BaseEndpointTest {
 
     assertEquals(4, eventBus.publishedEvents().size());
     int warnings = 0;
-    int debug = 0;
+    int info = 0;
     for (Event event : eventBus.publishedEvents()) {
       if (event.severity() == Event.Severity.WARN) {
         assertInstanceOf(EndpointConnectionFailedEvent.class, event);
         warnings++;
-      } else if (event.severity() == Event.Severity.DEBUG) {
+      } else if (event.severity() == Event.Severity.INFO) {
         assertInstanceOf(EndpointConnectedEvent.class, event);
-        debug++;
+        info++;
       } else {
         throw new RuntimeException("Unexpected Event" + event);
       }
     }
     assertEquals(3, warnings);
-    assertEquals(1, debug);
+    assertEquals(1, info);
   }
 
   /**

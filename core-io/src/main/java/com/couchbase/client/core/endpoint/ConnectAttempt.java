@@ -29,12 +29,16 @@ import com.couchbase.client.core.io.netty.kv.FeatureNegotiatingHandler;
 import com.couchbase.client.core.io.netty.kv.SaslAuthenticationHandler;
 import com.couchbase.client.core.io.netty.kv.SaslListMechanismsHandler;
 import com.couchbase.client.core.io.netty.kv.SelectBucketHandler;
+import com.couchbase.client.core.util.CbDurations;
 import com.couchbase.client.core.util.HostAndPort;
 import org.jspecify.annotations.Nullable;
 
+import javax.net.ssl.SSLSession;
 import java.net.InetSocketAddress;
 import java.time.Duration;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.StringJoiner;
 
 // One attempt by an endpoint to connect: what the connected and connect failed lines report about it.
 final class ConnectAttempt {
@@ -106,19 +110,24 @@ final class ConnectAttempt {
         // No handshake step has started (so the failure came before HELLO was sent), or all of them succeeded.
         return ConnectTimings.toMap(ch).isEmpty() ? ConnectStage.HELLO : null;
       }
-      if (step == FeatureNegotiatingHandler.class || step == ErrorMapLoadingHandler.class) {
-        return ConnectStage.HELLO;
-      }
-      if (step == SaslListMechanismsHandler.class || step == SaslAuthenticationHandler.class) {
-        return ConnectStage.AUTH;
-      }
-      if (step == SelectBucketHandler.class) {
-        return ConnectStage.SELECT_BUCKET;
-      }
-      return null;
+      return stageOf(step);
     } catch (Throwable t) {
       return null;
     }
+  }
+
+  // The stage a handshake step belongs to.
+  private static @Nullable ConnectStage stageOf(Class<?> step) {
+    if (step == FeatureNegotiatingHandler.class || step == ErrorMapLoadingHandler.class) {
+      return ConnectStage.HELLO;
+    }
+    if (step == SaslListMechanismsHandler.class || step == SaslAuthenticationHandler.class) {
+      return ConnectStage.AUTH;
+    }
+    if (step == SelectBucketHandler.class) {
+      return ConnectStage.SELECT_BUCKET;
+    }
+    return null;
   }
 
   static @Nullable HostAndPort localSocket(Channel channel) {
@@ -141,5 +150,42 @@ final class ConnectAttempt {
       endpointContext.bucket(),
       Optional.ofNullable(channel.attr(ChannelAttributes.CHANNEL_ID_KEY).get())
     );
+  }
+
+  // How long each timed stage took, e.g. "hello 0.4ms, auth 1.6ms, select_bucket 0.3ms"; or "" if none were timed
+  // (as for HTTP).  Never throws.
+  static String describeTimings(Channel channel) {
+    try {
+      StringJoiner joiner = new StringJoiner(", ");
+      for (ConnectStage stage : ConnectStage.values()) {
+        Duration took = ConnectTimings.span(channel, step -> stageOf(step) == stage);
+        if (took != null) {
+          joiner.add(stage + " " + formatStageDuration(took));
+        }
+      }
+      return joiner.toString();
+    } catch (Throwable t) {
+      return "";
+    }
+  }
+
+  private static String formatStageDuration(Duration took) {
+    return took.toMillis() < 1000
+      ? String.format(Locale.ROOT, "%.1fms", took.toNanos() / 1_000_000.0)
+      : CbDurations.formatForLog(took);
+  }
+
+  // The TLS protocol and cipher suite, or "no TLS".  Never throws.
+  static String describeTls(Channel channel) {
+    try {
+      SslHandler sslHandler = channel.pipeline().get(SslHandler.class);
+      if (sslHandler == null) {
+        return "no TLS";
+      }
+      SSLSession session = sslHandler.engine().getSession();
+      return session.getProtocol() + ", " + session.getCipherSuite();
+    } catch (Throwable t) {
+      return "TLS";
+    }
   }
 }

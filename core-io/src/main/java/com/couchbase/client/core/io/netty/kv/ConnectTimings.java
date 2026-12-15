@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.function.Predicate;
 
 /**
  * This class gets populated with timings and success/failure of different steps in the
@@ -98,6 +99,28 @@ public class ConnectTimings {
       }
     }
     return null;
+  }
+
+  // From the first of the matching handshake steps starting to the last one finishing, or null if none completed.
+  // Steps can overlap, as some are pipelined.
+  @Stability.Internal
+  public static @Nullable Duration span(final Channel channel, final Predicate<Class<?>> steps) {
+    NanoTimestamp first = null;
+    NanoTimestamp last = null;
+    List<Timing> list = timings(channel);
+    synchronized (list) {
+      for (Timing timing : list) {
+        if (timing.isComplete() && steps.test(timing.clazz())) {
+          if (first == null || timing.start.compareTo(first) < 0) {
+            first = timing.start;
+          }
+          if (last == null || timing.end.compareTo(last) > 0) {
+            last = timing.end;
+          }
+        }
+      }
+    }
+    return first == null ? null : last.minus(first);
   }
 
   /**

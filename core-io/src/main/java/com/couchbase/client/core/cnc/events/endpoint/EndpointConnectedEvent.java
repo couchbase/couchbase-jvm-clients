@@ -18,6 +18,7 @@ package com.couchbase.client.core.cnc.events.endpoint;
 
 import com.couchbase.client.core.cnc.AbstractEvent;
 import com.couchbase.client.core.endpoint.EndpointContext;
+import com.couchbase.client.core.service.ServiceType;
 
 import java.time.Duration;
 import java.util.SortedMap;
@@ -30,17 +31,42 @@ import java.util.SortedMap;
 public class EndpointConnectedEvent extends AbstractEvent {
 
   private final SortedMap<String, Duration> timings;
+  private final int attempt;
+  private final String tls;
+  private final String stageTimings;
 
   public EndpointConnectedEvent(Duration duration, EndpointContext context,
                                 final SortedMap<String, Duration> timings) {
     super(Severity.DEBUG, Category.ENDPOINT, duration, context);
     this.timings = timings;
+    this.attempt = 0;
+    this.tls = null;
+    this.stageTimings = null;
+  }
+
+  /**
+   * @param attempt the attempt number, starting at 1.
+   * @param tls the TLS protocol and cipher suite, or "no TLS".
+   * @param stageTimings how long each connect stage took, for the log line, or "" if none.
+   */
+  public EndpointConnectedEvent(Duration duration, EndpointContext context,
+                                final SortedMap<String, Duration> timings, final int attempt, final String tls,
+                                final String stageTimings) {
+    // KV connections should stay up, so each one is significant.  HTTP connections come and go.
+    super(context.serviceType() == ServiceType.KV ? Severity.INFO : Severity.DEBUG, Category.ENDPOINT, duration, context);
+    this.timings = timings;
+    this.attempt = attempt;
+    this.tls = tls;
+    this.stageTimings = stageTimings;
   }
 
   @Override
   public String description() {
-    String tm = timings == null || timings.isEmpty() ? "no timings" : "Timings: " + timings;
-    return "Endpoint connected successfully (" + tm + ")";
+    if (tls == null) {
+      String tm = timings == null || timings.isEmpty() ? "no timings" : "Timings: " + timings;
+      return "Endpoint connected successfully (" + tm + ")";
+    }
+    return "Connected (" + tls + "), attempt " + attempt + (stageTimings.isEmpty() ? "" : " (" + stageTimings + ")");
   }
 
   /**
