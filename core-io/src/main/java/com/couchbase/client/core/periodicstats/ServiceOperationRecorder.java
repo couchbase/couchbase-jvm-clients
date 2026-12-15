@@ -19,7 +19,11 @@ package com.couchbase.client.core.periodicstats;
 import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.deps.org.HdrHistogram.Histogram;
 import com.couchbase.client.core.deps.org.HdrHistogram.WriterReaderPhaser;
+import com.couchbase.client.core.msg.RequestContext;
+import com.couchbase.client.core.msg.RequestContext.Phase;
 import com.couchbase.client.core.periodicstats.Window.LatencyData;
+import com.couchbase.client.core.periodicstats.Window.ReqPhase;
+import com.couchbase.client.core.periodicstats.Window.ReqPhases;
 import com.couchbase.client.core.periodicstats.Window.ServiceOps;
 import org.jspecify.annotations.Nullable;
 
@@ -30,6 +34,7 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 
 // Records operations for one service.
@@ -87,9 +92,9 @@ final class ServiceOperationRecorder {
     }
   }
 
-  // A request completing: its final attempt (latencyMicros < 0 if none), and its callback time.  All in one critical
-  // section.
-  void recordCompletion(long latencyMicros, long serverMicros, long callbackMicros) {
+  // A request completing: its final attempt (latencyMicros < 0 if none), its phases, and its callback time.  All in
+  // one critical section.
+  void recordCompletion(long latencyMicros, long serverMicros, RequestContext ctx, long callbackMicros) {
     PerThreadRecorder s = thisThread.get();
     long e = s.phaser.writerCriticalSectionEnter();
     try {
@@ -97,6 +102,7 @@ final class ServiceOperationRecorder {
       if (latencyMicros >= 0) {
         recordAttempt(b, latencyMicros, serverMicros);
       }
+      recordPhases(b, ctx);
       b.callback.recordValue(Math.max(0, callbackMicros));
       if (callbackMicros > b.callbackMax) {
         b.callbackMax = callbackMicros;
@@ -124,6 +130,32 @@ final class ServiceOperationRecorder {
     }
   }
 
+  // Phases are final by now: the request has completed (RequestContext.Phase.DONE).
+  private void recordPhases(SubWindowTally b, RequestContext ctx) {
+    long net = ctx.phaseNanos(Phase.NETWORK);
+    long[] max = b.phaseMax;
+    if (srvReported) {
+      // Per request, before the max.  Server duration is in micros, and can slightly exceed what we measured.
+      long srv = Math.min(net, TimeUnit.MICROSECONDS.toNanos(ctx.totalServerLatency()));
+      net -= srv;
+      max(max, ReqPhase.SRV, srv);
+    }
+    max(max, ReqPhase.SDK, ctx.phaseNanos(Phase.SDK));
+    max(max, ReqPhase.CONN, ctx.phaseNanos(Phase.CONN));
+    max(max, ReqPhase.IO_WAIT, ctx.phaseNanos(Phase.IO_WAIT));
+    max(max, ReqPhase.COMPRESS, ctx.phaseNanos(Phase.COMPRESS));
+    max(max, ReqPhase.OUT, ctx.phaseNanos(Phase.OUTBOUND));
+    max(max, ReqPhase.NET, net);
+    max(max, ReqPhase.RETRY, ctx.phaseNanos(Phase.RETRY_WAIT));
+  }
+
+  private static void max(long[] max, ReqPhase phase, long nanos) {
+    int i = phase.ordinal();
+    if (nanos > max[i]) {
+      max[i] = nanos;
+    }
+  }
+
   // An error the user sees: see PeriodicStatsCollector.recordError.  Not hot: errors only.
   void recordError(String errorName) {
     errors.computeIfAbsent(errorName, k -> new LongAdder()).increment();
@@ -147,6 +179,7 @@ final class ServiceOperationRecorder {
     Merged server = new Merged();
     Merged callback = new Merged();
     long opsDelta = 0;
+    long[] phaseMax = new long[ReqPhase.VALUES.length];
     for (Iterator<PerThreadRecorder> it = perThread.iterator(); it.hasNext(); ) {
       PerThreadRecorder s = it.next();
       // Before the flip: once its thread has terminated, all it wrote is visible here (JLS 17.4.4), and it can't
@@ -162,6 +195,9 @@ final class ServiceOperationRecorder {
         server.add(b.server, b.serverMax, 0);
       }
       callback.add(b.callback, b.callbackMax, b.callbackMaxMillis);
+      for (int i = 0; i < phaseMax.length; i++) {
+        phaseMax[i] = Math.max(phaseMax[i], b.phaseMax[i]);
+      }
       // Reused as the next active SubWindowTally.
       b.reset();
     }
@@ -169,11 +205,17 @@ final class ServiceOperationRecorder {
     LatencyData clientData = client.data(true);
     LatencyData serverData = srvReported ? server.data(false) : null;
     LatencyData callbackData = callback.data(true);
+    boolean anyPhase = false;
+    for (long m : phaseMax) {
+      anyPhase |= m != 0;
+    }
+    ReqPhases reqPhases = anyPhase ? new ReqPhases(phaseMax, srvReported) : null;
 
-    if (opsDelta == 0 && errorsDelta.isEmpty() && clientData == null && serverData == null && callbackData == null) {
+    if (opsDelta == 0 && errorsDelta.isEmpty() && clientData == null && serverData == null && callbackData == null
+      && reqPhases == null) {
       return null;
     }
-    return new ServiceOps(opsDelta, errorsDelta, clientData, serverData, callbackData);
+    return new ServiceOps(opsDelta, errorsDelta, clientData, serverData, callbackData, reqPhases);
   }
 
   // One latency, merged over PerThreadRecorders at harvest.
@@ -220,6 +262,7 @@ final class ServiceOperationRecorder {
     long serverMax = -1;
     long callbackMax = -1;
     long callbackMaxMillis;
+    final long[] phaseMax = new long[ReqPhase.VALUES.length];
 
     SubWindowTally(boolean srvReported) {
       server = srvReported ? new Histogram(SIGNIFICANT_DIGITS) : null;
@@ -235,6 +278,7 @@ final class ServiceOperationRecorder {
       clientMax = -1;
       serverMax = -1;
       callbackMax = -1;
+      java.util.Arrays.fill(phaseMax, 0);
     }
   }
 
