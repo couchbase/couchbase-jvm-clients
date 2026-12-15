@@ -27,6 +27,7 @@ import org.slf4j.LoggerFactory;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 import static com.couchbase.client.core.util.CbCollections.setCopyOf;
 import static java.util.Collections.emptySet;
@@ -54,8 +55,14 @@ public interface NetworkSelector {
     }
 
     return new NetworkSelector() {
+      private boolean logged; // @GuardedBy(this)
+
       @Override
-      public NetworkResolution selectNetwork(List<Map<NetworkResolution, HostAndServicePorts>> nodes) {
+      public synchronized NetworkResolution selectNetwork(List<Map<NetworkResolution, HostAndServicePorts>> nodes) {
+        if (!logged) {
+          logged = true;
+          logSelection(network, network, "it was set explicitly", nodes);
+        }
         return network;
       }
 
@@ -81,6 +88,14 @@ public interface NetworkSelector {
     public synchronized NetworkResolution selectNetwork(List<Map<NetworkResolution, HostAndServicePorts>> nodes) {
       if (cachedResult == null) {
         cachedResult = doSelectNetwork(nodes);
+        logSelection(
+          NetworkResolution.AUTO,
+          cachedResult,
+          usedFallback
+            ? "no seed node matched any address, so using \"external\" if available, otherwise \"default\""
+            : "a seed node matched one of them",
+          nodes
+        );
       }
       return cachedResult;
     }
@@ -115,10 +130,25 @@ public interface NetworkSelector {
         ? NetworkResolution.EXTERNAL
         : NetworkResolution.DEFAULT;
 
-      log.info("Automatic network selection was requested, but no bootstrap address exactly matches an address in the cluster topology. Falling back to network: {}", fallback);
-
       usedFallback = true;
       return fallback;
+    }
+  }
+
+  static void logSelection(
+    NetworkResolution setting,
+    NetworkResolution selected,
+    String reason,
+    List<Map<NetworkResolution, HostAndServicePorts>> nodes
+  ) {
+    Set<String> available = new TreeSet<>();
+    nodes.forEach(node -> node.keySet().forEach(it -> available.add(it.name())));
+    Logger log = LoggerFactory.getLogger(NetworkSelector.class);
+    String format = "Using the cluster's \"{}\" addresses to connect (network={}): {}.  Available: {}";
+    if (available.contains(selected.name())) {
+      log.info(format, selected, setting, reason, available);
+    } else {
+      log.warn(format, selected, setting, "no addresses named \"" + selected + "\" are in the config", available);
     }
   }
 
