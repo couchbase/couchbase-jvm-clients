@@ -132,18 +132,19 @@ public class RequestContext extends CoreContext {
 
   @Stability.Internal
   public RequestContext(CoreContext ctx, final Request<? extends Response> request) {
-    this(ctx.core(), ctx.id(), ctx.environment(), ctx.authenticator(), request);
+    this(ctx.core(), ctx.id(), ctx.hexId(), ctx.environment(), ctx.authenticator(), request);
   }
 
   @Stability.Internal
   public RequestContext(
     @Nullable Core core, // Protostellar doesn't have this kind of core :-/
     long contextId,
+    String hexContextId,
     CoreEnvironment environment,
     Authenticator authenticator,
     Request<? extends Response> request
   ) {
-    super(core, contextId, environment, authenticator);
+    super(core, contextId, hexContextId, environment, authenticator);
     this.request = requireNonNull(request);
     this.retryAttempts = new AtomicInteger(0);
   }

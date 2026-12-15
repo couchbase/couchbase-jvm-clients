@@ -44,7 +44,7 @@ public class CoreCreatedEvent extends AbstractEvent {
 
   private static Context enrichContext(final CoreContext context,
                                        final int numCoreInstances, @Nullable final ConnectionString connectionString) {
-    return new CoreContext(context.core(), context.id(), context.environment(), context.authenticator()) {
+    return new CoreContext(context) {
       @Override
       public void injectExportableParams(final Map<String, Object> input) {
         super.injectExportableParams(input);

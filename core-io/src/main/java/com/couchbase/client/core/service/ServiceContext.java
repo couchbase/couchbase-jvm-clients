@@ -35,7 +35,7 @@ public class ServiceContext extends CoreContext {
 
   public ServiceContext(CoreContext ctx, String remoteHostname, int remotePort,
                         ServiceType serviceType, Optional<String> bucket) {
-    super(ctx.core(), ctx.id(), ctx.environment(), ctx.authenticator());
+    super(ctx);
     this.bucket = bucket;
     this.serviceType = serviceType;
     this.remote = new HostAndPort(remoteHostname, remotePort);

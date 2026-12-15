@@ -28,7 +28,7 @@ public class NodeContext extends CoreContext {
   private final com.couchbase.client.core.node.NodeIdentifier legacyNodeIdentifier;
 
   public NodeContext(CoreContext ctx, NodeIdentifier nodeIdentifier) {
-    super(ctx.core(), ctx.id(), ctx.environment(), ctx.authenticator());
+    super(ctx);
     this.legacyNodeIdentifier = nodeIdentifier.toLegacy();
   }
 

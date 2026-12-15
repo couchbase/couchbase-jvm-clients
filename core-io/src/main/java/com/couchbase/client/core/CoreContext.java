@@ -24,6 +24,7 @@ import com.couchbase.client.core.env.CoreEnvironment;
 import java.util.Map;
 import java.util.Optional;
 
+import static com.couchbase.client.core.util.CbStrings.toPaddedHexUpper;
 import static com.couchbase.client.core.util.Validators.notNull;
 
 /**
@@ -38,6 +39,11 @@ public class CoreContext extends AbstractContext {
    * A (app local) unique ID per core instance.
    */
   private final long id;
+
+  /**
+   * The core ID formatted for output, computed once and shared with every context derived from this one.
+   */
+  private final String hexId;
 
   /**
    * The attached environment for this core.
@@ -61,10 +67,24 @@ public class CoreContext extends AbstractContext {
   * @param env the core environment.
   */
   public CoreContext(final Core core, final long id, final CoreEnvironment env, final Authenticator authenticator) {
+    this(core, id, toPaddedHexUpper(id), env, authenticator);
+  }
+
+  @Stability.Internal
+  protected CoreContext(final Core core, final long id, final String hexId, final CoreEnvironment env, final Authenticator authenticator) {
     this.id = id;
+    this.hexId = hexId;
     this.env = env;
     this.core = core;
     this.authenticator = authenticator;
+  }
+
+  /**
+   * Copies the core-level state of the given context.
+   */
+  @Stability.Internal
+  protected CoreContext(final CoreContext ctx) {
+    this(ctx.core(), ctx.id(), ctx.hexId(), ctx.environment(), ctx.authenticator());
   }
 
   /**
@@ -72,6 +92,14 @@ public class CoreContext extends AbstractContext {
    */
   public long id() {
     return id;
+  }
+
+  /**
+   * The core ID formatted for output.
+   */
+  @Stability.Internal
+  public String hexId() {
+    return hexId;
   }
 
   /**
@@ -122,7 +150,8 @@ public class CoreContext extends AbstractContext {
 
   @Override
   public void injectExportableParams(final Map<String, Object> input) {
-    input.put("coreId", "0x" + Long.toHexString(id));
+    // Same format as the HELLO connection ID (see BaseEndpoint), so logs can be matched to server-side connections.
+    input.put("coreId", hexId);
   }
 
 }
