@@ -24,17 +24,21 @@ import com.couchbase.client.core.deps.io.netty.buffer.UnpooledByteBufAllocator;
 import com.couchbase.client.core.deps.io.netty.channel.ChannelHandlerContext;
 import com.couchbase.client.core.deps.io.netty.channel.ChannelInboundHandlerAdapter;
 import com.couchbase.client.core.endpoint.EndpointContext;
+import com.couchbase.client.core.env.Authenticator;
 import com.couchbase.client.core.io.netty.kv.sasl.SingleStepSaslAuthParameters;
 import com.couchbase.client.core.msg.BaseResponse;
 import com.couchbase.client.core.msg.ResponseStatus;
 import com.couchbase.client.core.msg.kv.BaseKeyValueRequest;
+import com.couchbase.client.core.msg.kv.ResponseStatusDetails;
 import com.couchbase.client.core.retry.FailFastRetryStrategy;
 import com.couchbase.client.core.util.SynchronousEventBus;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 
+import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.bodyAsBytes;
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.decodeStatus;
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.noCas;
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.noDatatype;
@@ -42,6 +46,7 @@ import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.noExtras;
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.noPartition;
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.request;
 import static com.couchbase.client.core.io.netty.kv.MemcacheProtocol.status;
+import static com.couchbase.client.core.logging.RedactableArgument.redactMeta;
 import static com.couchbase.client.core.logging.RedactableArgument.redactSystem;
 import static com.couchbase.client.core.util.CbThrowables.propagate;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -91,7 +96,7 @@ public class AuthenticationRefreshHandler extends ChannelInboundHandlerAdapter {
     if (handshakeComplete) {
       reauthenticate();
     } else {
-      log.info("Deferring reauthentication until handshake completes. Channel: {}", redactSystem(ctx.channel()));
+      log.debug("Deferring reauthentication until handshake completes. Channel: {}", redactSystem(ctx.channel()));
       reauthenticateLaterWhenHandshakeCompletes = true;
     }
   }
@@ -102,7 +107,7 @@ public class AuthenticationRefreshHandler extends ChannelInboundHandlerAdapter {
 
     handshakeComplete = true;
     if (reauthenticateLaterWhenHandshakeCompletes) {
-      log.info("Immediately reauthenticating the channel because a new authenticator was provided during the handshake process. Channel: {}", redactSystem(ctx.channel()));
+      log.debug("Immediately reauthenticating the channel because a new authenticator was provided during the handshake process. Channel: {}", redactSystem(ctx.channel()));
       reauthenticate();
     }
   }
@@ -110,7 +115,9 @@ public class AuthenticationRefreshHandler extends ChannelInboundHandlerAdapter {
   private void reauthenticate() {
     requireInEventLoop();
 
-    SingleStepSaslAuthParameters params = endpointContext.authenticator().getSingleStepSaslAuthParameters();
+    Authenticator authenticator = endpointContext.authenticator();
+    SingleStepSaslAuthParameters params = authenticator.getSingleStepSaslAuthParameters();
+    String identity = authenticator.identityForLogging();
     SingleStepAuthRequest req = new SingleStepAuthRequest(endpointContext, params);
 
     // Omit channel writability check. We're unlikely to be making these requests more than once a minute,
@@ -135,10 +142,10 @@ public class AuthenticationRefreshHandler extends ChannelInboundHandlerAdapter {
     req.response()
       .thenAccept(response -> {
         if (!response.status().success()) {
-          log.warn("Authentication refresh request failed with status {}; closing channel {}", response.status(), redactSystem(ctx.channel()));
+          log.warn(describeFailure(identity, params, response));
           ctx.channel().close();
         } else {
-          log.info("Authentication refresh succeeded for channel {}", redactSystem(ctx.channel()));
+          log.debug("Authentication refresh succeeded for channel {}", redactSystem(ctx.channel()));
         }
       })
       .exceptionally(t -> {
@@ -148,9 +155,41 @@ public class AuthenticationRefreshHandler extends ChannelInboundHandlerAdapter {
       });
   }
 
+  private String describeFailure(String identity, SingleStepSaslAuthParameters params, SingleStepAuthResponse response) {
+    try {
+      MemcacheProtocol.Status status = MemcacheProtocol.Status.of(response.statusCode);
+      StringBuilder sb = new StringBuilder()
+        .append("KV reauthentication failed for ").append(identity)
+        .append(" using ").append(params.mechanism().mech())
+        .append(", to ").append(redactSystem(endpointContext.remoteSocket()))
+        .append(endpointContext.environment().securityConfig().tlsEnabled() ? " (TLS)" : " (no TLS)");
+      endpointContext.bucket().ifPresent(bucket -> sb.append(" for bucket [").append(redactMeta(bucket)).append("]"));
+      sb.append(", id ").append(ctx.channel().attr(ChannelAttributes.CHANNEL_ID_KEY).get())
+        .append(": ").append(status == null ? "unknown status" : status.name())
+        .append(String.format(" (0x%02X)", response.statusCode));
+      if (response.details != null) {
+        if (response.details.reference() != null) {
+          sb.append(", server ref ").append(response.details.reference());
+        }
+        if (response.details.context() != null) {
+          sb.append(", server context ").append(response.details.context());
+        }
+      }
+      return sb.append("; closing connection").toString();
+    } catch (Throwable t) {
+      return "KV reauthentication failed with status 0x" + Integer.toHexString(response.statusCode & 0xFFFF)
+        + "; closing connection " + redactSystem(ctx.channel()) + " (failed to describe the failure: " + t + ")";
+    }
+  }
+
   private static class SingleStepAuthResponse extends BaseResponse {
-    protected SingleStepAuthResponse(ResponseStatus status) {
+    private final short statusCode;
+    private final @Nullable ResponseStatusDetails details;
+
+    protected SingleStepAuthResponse(ResponseStatus status, short statusCode, @Nullable ResponseStatusDetails details) {
       super(status);
+      this.statusCode = statusCode;
+      this.details = details;
     }
   }
 
@@ -194,11 +233,10 @@ public class AuthenticationRefreshHandler extends ChannelInboundHandlerAdapter {
       KeyValueChannelContext ctx
     ) {
       short statusCode = status(response);
-      ResponseStatus status = statusCode == MemcacheProtocol.Status.AUTH_ERROR.status()
-        ? ResponseStatus.NO_ACCESS // abusing this to mean "not authenticated"
-        : decodeStatus(statusCode);
+      ResponseStatus status = decodeStatus(statusCode);
+      ResponseStatusDetails details = status.success() ? null : ResponseStatusDetails.convert(bodyAsBytes(response));
 
-      return new SingleStepAuthResponse(status);
+      return new SingleStepAuthResponse(status, statusCode, details);
     }
   }
 }

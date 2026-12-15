@@ -61,4 +61,9 @@ public abstract class AuthenticatorWrapper implements Authenticator {
   public @Nullable SingleStepSaslAuthParameters getSingleStepSaslAuthParameters() {
     return wrapped().getSingleStepSaslAuthParameters();
   }
+
+  @Override
+  public String identityForLogging() {
+    return wrapped().identityForLogging();
+  }
 }

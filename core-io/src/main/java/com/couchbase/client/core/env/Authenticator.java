@@ -92,4 +92,10 @@ public interface Authenticator {
   default @Nullable SingleStepSaslAuthParameters getSingleStepSaslAuthParameters() {
     return null;
   }
+
+  // Describes the identity for log lines, e.g. "user [x]" or "JWT (expires ...)".  Must never include a credential.
+  @Stability.Internal
+  default String identityForLogging() {
+    return getClass().getSimpleName();
+  }
 }
