@@ -164,7 +164,10 @@ public final class PeriodicStatsFormatter {
       net.retries().forEach((reason, n) -> sb.append(' ').append(reason).append('=').append(count(n)));
       sb.append(SEP);
     }
-    sb.append("sched_lag max=").append(duration(net.schedLagMax()));
+    sb.append("inflight max=").append(count(net.inflightMax()))
+      .append("(retry_wait=").append(count(net.retryWaitMax())).append(')');
+    sb.append(SEP).append("write_buf max=").append(bytes(net.writeBufMaxBytes()));
+    sb.append(SEP).append("sched_lag max=").append(duration(net.schedLagMax()));
     return sb.toString();
   }
 
