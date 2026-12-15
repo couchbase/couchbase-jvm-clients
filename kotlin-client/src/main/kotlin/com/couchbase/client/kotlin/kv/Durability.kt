@@ -37,6 +37,7 @@ public sealed class Durability {
     }
 
     @SinceCouchbase("6.5")
+    @ExposedCopyVisibility
     public data class Synchronous internal constructor(
         val level: DurabilityLevel,
     ) : Durability() {
@@ -46,6 +47,7 @@ public sealed class Durability {
         override fun toCore(): CoreDurability = CoreDurability.of(level)
     }
 
+    @ExposedCopyVisibility
     public data class ClientVerified internal constructor(
         val persistTo: PersistTo,
         val replicateTo: ReplicateTo,
