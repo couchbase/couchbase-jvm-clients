@@ -85,6 +85,7 @@ import com.couchbase.client.core.error.UnambiguousTimeoutException;
 import com.couchbase.client.core.error.UnsupportedConfigMechanismException;
 import com.couchbase.client.core.manager.CoreBucketManagerOps;
 import com.couchbase.client.core.manager.CoreCollectionManager;
+import com.couchbase.client.core.msg.BaseRequest;
 import com.couchbase.client.core.msg.CancellationReason;
 import com.couchbase.client.core.msg.Request;
 import com.couchbase.client.core.msg.RequestContext;
@@ -522,6 +523,9 @@ public class Core implements CoreCouchbaseOps, AutoCloseable {
     }
 
     if (registerForTimeout) {
+      if (request instanceof BaseRequest) {
+        ((BaseRequest<R>) request).markInflight();
+      }
       timer.register((Request<Response>) request);
       for (BeforeSendRequestCallback cb : beforeSendRequestCallbacks) {
         cb.beforeSend(request);
