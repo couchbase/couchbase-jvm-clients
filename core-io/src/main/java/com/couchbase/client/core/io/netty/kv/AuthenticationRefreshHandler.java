@@ -166,6 +166,11 @@ public class AuthenticationRefreshHandler extends ChannelInboundHandlerAdapter {
     }
 
     @Override
+    public boolean housekeeping() {
+      return true;
+    }
+
+    @Override
     public ByteBuf encode(ByteBufAllocator alloc, int opaque, KeyValueChannelContext ctx) {
       ByteBuf key = Unpooled.copiedBuffer(params.mechanism().mech(), UTF_8);
       ByteBuf body = Unpooled.copiedBuffer(params.payload(), UTF_8);

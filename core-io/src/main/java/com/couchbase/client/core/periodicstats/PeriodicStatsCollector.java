@@ -105,7 +105,7 @@ public class PeriodicStatsCollector {
   // From RequestContext.closeAttempt: a retry, or the request completing.
   // latencyNanos: send to response (or to the close, if no response).  serverMicros: server-reported, or 0 if none.
   public void recordAttempt(Request<?> request, long latencyNanos, long serverMicros) {
-    if (!enabled) {
+    if (!enabled || request.housekeeping()) {
       return;
     }
     ServiceType type = request.serviceTypeOrNull();
@@ -123,7 +123,7 @@ public class PeriodicStatsCollector {
   // From RequestContext.logicallyComplete, where the user-visible error is known: e.g. a KV error status only becomes
   // an exception after the request has succeeded.
   public void recordError(Request<?> request, Throwable err) {
-    if (!enabled) {
+    if (!enabled || request.housekeeping()) {
       return;
     }
     ServiceType type = request.serviceTypeOrNull();
@@ -150,7 +150,7 @@ public class PeriodicStatsCollector {
   // attempt (see RequestContext.requestCompleted).
   // Hot path, usually on an IO thread: one critical section.
   public void recordCompletion(Request<?> request) {
-    if (!enabled) {
+    if (!enabled || request.housekeeping()) {
       return;
     }
     ServiceType type = request.serviceTypeOrNull();

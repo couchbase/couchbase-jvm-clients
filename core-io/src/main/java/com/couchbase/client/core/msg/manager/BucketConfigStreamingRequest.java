@@ -48,6 +48,11 @@ public class BucketConfigStreamingRequest extends BaseManagerRequest<BucketConfi
   }
 
   @Override
+  public boolean housekeeping() {
+    return true;
+  }
+
+  @Override
   public BucketConfigStreamingResponse decode(final HttpResponse response, final byte[] content) {
     String lastDispatchedTo = null;
     if (context().lastDispatchedTo() != null) {

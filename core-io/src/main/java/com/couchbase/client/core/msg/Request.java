@@ -159,6 +159,11 @@ public interface Request<R extends Response> {
     return serviceType();
   }
 
+  // Connection and config housekeeping (e.g. config fetches, keep-alives): left out of periodic stats.
+  default boolean housekeeping() {
+    return false;
+  }
+
   /**
    * Returns the tracing ID of the service associated with this request,
    * or {@link TracingIdentifiers#SERVICE_UNKNOWN} if the ID could not be determined.

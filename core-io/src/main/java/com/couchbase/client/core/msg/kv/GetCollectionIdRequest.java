@@ -53,6 +53,11 @@ public class GetCollectionIdRequest extends BaseKeyValueRequest<GetCollectionIdR
   }
 
   @Override
+  public boolean housekeeping() {
+    return true;
+  }
+
+  @Override
   public ByteBuf encode(ByteBufAllocator alloc, int opaque, KeyValueChannelContext ctx) {
     ByteBuf body = null;
     try {
