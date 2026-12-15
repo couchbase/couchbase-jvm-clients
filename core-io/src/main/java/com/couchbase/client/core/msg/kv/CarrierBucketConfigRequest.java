@@ -59,6 +59,11 @@ public class CarrierBucketConfigRequest
   }
 
   @Override
+  public boolean housekeeping() {
+    return true;
+  }
+
+  @Override
   public ByteBuf encode(
     final ByteBufAllocator alloc,
     final int opaque,
