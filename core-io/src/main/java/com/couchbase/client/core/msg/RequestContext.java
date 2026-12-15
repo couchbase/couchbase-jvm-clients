@@ -136,7 +136,8 @@ public class RequestContext extends CoreContext {
   // Transitions only happen from expected phases, so late events (e.g. an orphan response) are ignored once DONE.
   @Stability.Internal
   public enum Phase {
-    // Until sent to the endpoint, and response handling.
+    // Until sent to the endpoint, and response handling (except KV and non-chunked HTTP: counted as callback time
+    // instead, see takeResponseNanos).
     SDK,
     // Waiting for a new pooled (HTTP) connection to be created.
     CONN,
@@ -216,6 +217,8 @@ public class RequestContext extends CoreContext {
   private final @Nullable PeriodicStatsCollector periodicStats;
   // request.createdAt(), cached: phase transitions need it, and `request` is an interface.  0 if not enabled.
   private final long createdAtNanos;
+  // When the response arrived (KV and non-chunked HTTP), else 0.
+  private long responseNanos;
 
   @Stability.Internal
   public RequestContext(CoreContext ctx, final Request<? extends Response> request) {
@@ -273,6 +276,7 @@ public class RequestContext extends CoreContext {
     this.totalDispatchLatency.addAndGet(dispatchLatency);
     // Not from RETRY_WAIT: a late response must not end a retry wait.
     enterPhase(Phase.SDK, Phase.OUTBOUND.bit() | Phase.NETWORK.bit(), nowNanos);
+    responseNanos = nowNanos;
     if (attemptOpen) {
       attemptLatencyNanos = dispatchLatency;
     }
@@ -509,6 +513,15 @@ public class RequestContext extends CoreContext {
   public void requestCompleted(long nowNanos) {
     completedAttemptNanos = closeAttemptNanos(nowNanos);
     enterPhase(Phase.DONE, nowNanos);
+  }
+
+  // The response arrival time (KV and non-chunked HTTP), else 0.  Used as the completion time, saving a clock read; so
+  // the response handling after it counts as callback time.  Clears it, so a later completion can't reuse a stale time.
+  @Stability.Internal
+  public long takeResponseNanos() {
+    long t = responseNanos;
+    responseNanos = 0;
+    return t;
   }
 
   // The collector, if periodic stats are enabled.

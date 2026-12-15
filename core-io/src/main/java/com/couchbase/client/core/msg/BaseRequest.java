@@ -200,9 +200,13 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
         response.complete(result);
         return;
       }
-      ctx.requestCompleted(System.nanoTime());
+      long start = ctx.takeResponseNanos();
+      if (start == 0) {
+        start = System.nanoTime();
+      }
+      ctx.requestCompleted(start);
       response.complete(result);
-      periodicStats.recordCompletion(this);
+      recordCompletion(periodicStats, start);
     }
   }
 
@@ -216,9 +220,10 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
         response.completeExceptionally(error);
         return;
       }
-      ctx.requestCompleted(System.nanoTime());
+      long start = System.nanoTime();
+      ctx.requestCompleted(start);
       response.completeExceptionally(error);
-      periodicStats.recordCompletion(this);
+      recordCompletion(periodicStats, start);
     }
   }
 
@@ -248,10 +253,17 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
         response.completeExceptionally(translated);
         return;
       }
-      context().requestCompleted(System.nanoTime());
+      long start = System.nanoTime();
+      context().requestCompleted(start);
       response.completeExceptionally(translated);
-      periodicStats.recordCompletion(this);
+      recordCompletion(periodicStats, start);
     }
+  }
+
+  // Completing the response runs the callbacks attached to it, on this thread: the SDK's (e.g. logicallyComplete) and,
+  // unless it hops threads, the application's.  Timing it shows application code holding up SDK threads.
+  private void recordCompletion(PeriodicStatsCollector periodicStats, long start) {
+    periodicStats.recordCompletion(this, System.nanoTime() - start);
   }
 
   private void cancelTimeoutRegistration() {
