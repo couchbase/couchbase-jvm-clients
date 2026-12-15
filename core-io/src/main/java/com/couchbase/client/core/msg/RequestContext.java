@@ -428,6 +428,21 @@ public class RequestContext extends CoreContext {
     return logicallyCompletedAt - createdAt;
   }
 
+  // From the core-layer API method, once the request exists and after encodeLatency is set: adds the SDK time before
+  // the request was created (validation, building it), less the encode time, to the SDK phase.
+  // apiStartNanos: from PeriodicStatsCollector.apiStartNanos(); 0 means not timed.
+  @Stability.Internal
+  public RequestContext phaseBeforeCreated(long apiStartNanos) {
+    if (apiStartNanos == 0 || periodicStats == null) {
+      return this;
+    }
+    long nanos = createdAtNanos - apiStartNanos - encodeLatency;
+    if (nanos > 0) {
+      phaseSdkNanos += nanos;
+    }
+    return this;
+  }
+
   // Phase transitions, see `phase`.
   // SDK -> CONN: PooledService.connectReservedEndpoint.  CONN -> IO_WAIT/RETRY_WAIT once connected or failed.
   // SDK -> IO_WAIT: BaseEndpoint.send, before writeAndFlush.
