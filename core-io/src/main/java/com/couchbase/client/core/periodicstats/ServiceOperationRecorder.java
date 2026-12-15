@@ -87,14 +87,20 @@ final class ServiceOperationRecorder {
     }
   }
 
-  // A request completing: its final attempt (latencyMicros < 0 if none).
-  void recordCompletion(long latencyMicros, long serverMicros) {
+  // A request completing: its final attempt (latencyMicros < 0 if none), and its callback time.  All in one critical
+  // section.
+  void recordCompletion(long latencyMicros, long serverMicros, long callbackMicros) {
     PerThreadRecorder s = thisThread.get();
     long e = s.phaser.writerCriticalSectionEnter();
     try {
       SubWindowTally b = s.active;
       if (latencyMicros >= 0) {
         recordAttempt(b, latencyMicros, serverMicros);
+      }
+      b.callback.recordValue(Math.max(0, callbackMicros));
+      if (callbackMicros > b.callbackMax) {
+        b.callbackMax = callbackMicros;
+        b.callbackMaxMillis = System.currentTimeMillis();
       }
     } finally {
       s.phaser.writerCriticalSectionExit(e);
@@ -139,6 +145,7 @@ final class ServiceOperationRecorder {
 
     Merged client = new Merged();
     Merged server = new Merged();
+    Merged callback = new Merged();
     long opsDelta = 0;
     for (Iterator<PerThreadRecorder> it = perThread.iterator(); it.hasNext(); ) {
       PerThreadRecorder s = it.next();
@@ -154,17 +161,19 @@ final class ServiceOperationRecorder {
       if (b.server != null) {
         server.add(b.server, b.serverMax, 0);
       }
+      callback.add(b.callback, b.callbackMax, b.callbackMaxMillis);
       // Reused as the next active SubWindowTally.
       b.reset();
     }
 
     LatencyData clientData = client.data(true);
     LatencyData serverData = srvReported ? server.data(false) : null;
+    LatencyData callbackData = callback.data(true);
 
-    if (opsDelta == 0 && errorsDelta.isEmpty() && clientData == null && serverData == null) {
+    if (opsDelta == 0 && errorsDelta.isEmpty() && clientData == null && serverData == null && callbackData == null) {
       return null;
     }
-    return new ServiceOps(opsDelta, errorsDelta, clientData, serverData);
+    return new ServiceOps(opsDelta, errorsDelta, clientData, serverData, callbackData);
   }
 
   // One latency, merged over PerThreadRecorders at harvest.
@@ -205,9 +214,12 @@ final class ServiceOperationRecorder {
     long ops;
     final Histogram client = new Histogram(SIGNIFICANT_DIGITS);
     final @Nullable Histogram server;
+    final Histogram callback = new Histogram(SIGNIFICANT_DIGITS);
     long clientMax = -1;
     long clientMaxMillis;
     long serverMax = -1;
+    long callbackMax = -1;
+    long callbackMaxMillis;
 
     SubWindowTally(boolean srvReported) {
       server = srvReported ? new Histogram(SIGNIFICANT_DIGITS) : null;
@@ -219,8 +231,10 @@ final class ServiceOperationRecorder {
       if (server != null) {
         server.reset();
       }
+      callback.reset();
       clientMax = -1;
       serverMax = -1;
+      callbackMax = -1;
     }
   }
 
