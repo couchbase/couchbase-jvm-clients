@@ -26,6 +26,7 @@ import reactor.util.annotation.Nullable;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 
 import static com.couchbase.client.core.config.NodeInfo.initNodeIdentifier;
 import static java.util.Objects.requireNonNull;
@@ -226,6 +227,7 @@ public class PortInfo {
             return false;
         if (alternateAddresses != null ? !alternateAddresses.equals(portInfo.alternateAddresses) : portInfo.alternateAddresses != null)
             return false;
+        if (!Objects.equals(serverGroup, portInfo.serverGroup)) return false;
         return hostname != null ? hostname.equals(portInfo.hostname) : portInfo.hostname == null;
     }
 
@@ -235,6 +237,7 @@ public class PortInfo {
         result = 31 * result + (sslPorts != null ? sslPorts.hashCode() : 0);
         result = 31 * result + (alternateAddresses != null ? alternateAddresses.hashCode() : 0);
         result = 31 * result + (hostname != null ? hostname.hashCode() : 0);
+        result = 31 * result + Objects.hashCode(serverGroup);
         return result;
     }
 }
