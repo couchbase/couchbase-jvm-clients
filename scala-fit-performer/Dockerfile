@@ -15,7 +15,7 @@
 # Valid SDK values: java, scala, kotlin, columnar-java
 ARG SDK=scala
 
-FROM maven:3.9.6-eclipse-temurin-21 AS build
+FROM maven:3.9.16-eclipse-temurin-21 AS build
 
 WORKDIR /app
 COPY couchbase-jvm-clients couchbase-jvm-clients/
