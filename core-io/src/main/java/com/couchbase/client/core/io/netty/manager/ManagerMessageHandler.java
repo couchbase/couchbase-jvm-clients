@@ -128,6 +128,8 @@ public class ManagerMessageHandler extends ChannelDuplexHandler {
         FullHttpRequest encoded = currentRequest.encode();
         encoded.headers().set(HttpHeaderNames.HOST, remoteHost);
         encoded.headers().set(HttpHeaderNames.USER_AGENT, endpoint.context().environment().userAgent().formattedLong());
+        // No dispatch latency here, so the attempt's latency runs to the request completing.
+        currentRequest.context().attemptStarted(System.nanoTime());
         ctx.writeAndFlush(encoded);
       } catch (Throwable t) {
         currentRequest.response().completeExceptionally(t);
