@@ -44,6 +44,9 @@ import com.couchbase.client.core.transaction.config.CoreTransactionsConfig;
 import com.couchbase.client.core.transaction.forwards.CoreTransactionsSupportedExtensions;
 import com.couchbase.client.core.transaction.util.CoreTransactionsSchedulers;
 import com.couchbase.client.core.util.ReactorOps;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
@@ -67,9 +70,11 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import static com.couchbase.client.core.Reactor.safeInterval;
 import static com.couchbase.client.core.env.OwnedOrExternal.external;
 import static com.couchbase.client.core.env.OwnedOrExternal.owned;
 import static com.couchbase.client.core.logging.RedactableArgument.redactMeta;
@@ -85,7 +90,18 @@ import static com.couchbase.client.core.util.Validators.notNullOrEmpty;
  * language binding (i.e. the ClusterEnvironment for the java client).
  */
 public class CoreEnvironment implements ReactorOps, AutoCloseable {
+  private static final Logger log = LoggerFactory.getLogger(CoreEnvironment.class);
   private static final VersionAndGitHash coreVersion = VersionAndGitHash.from(Core.class);
+
+  /**
+   * Runs each task in a new thread, because the environment's threads are being shut down, and the application
+   * might be using all of the threads in Reactor's shared pool.
+   */
+  private static final Scheduler shutdownScheduler = Schedulers.fromExecutor(task -> {
+    Thread thread = new Thread(task, "cb-env-shutdown");
+    thread.setDaemon(true);
+    thread.start();
+  });
 
   private static final String CORE_AGENT_TITLE = "java-core";
   /**
@@ -137,6 +153,19 @@ public class CoreEnvironment implements ReactorOps, AutoCloseable {
   private final @Nullable URI appTelemetryEndpoint;
   private final boolean appTelemetryDisabled;
   private final List<ObservabilitySemanticConvention> observabilitySemanticConventions;
+
+  /**
+   * Shuts down the environment the first time something subscribes. Because of the {@code cache()}, all subscribers get
+   * the same result, and the shutdown continues even if they cancel or time out.
+   */
+  private final Mono<Void> shutdown = Mono.defer(this::doShutdown)
+    .subscribeOn(shutdownScheduler) // because stopping the timer blocks
+    .cache();
+
+  /**
+   * What's being shut down now, for the timeout message.
+   */
+  private volatile String currentShutdownStep = "first step";
 
   public static CoreEnvironment create() {
     return builder().build();
@@ -504,9 +533,11 @@ public class CoreEnvironment implements ReactorOps, AutoCloseable {
 
   /**
    * Shuts down this Environment with the default disconnect timeout.
-   *
-   * <p>Note that once shutdown, the environment cannot be restarted so it is advised to perform this operation
-   * at the very last operation in the SDK shutdown process.</p>
+   * <p>
+   * Note that once shutdown, the environment cannot be restarted so it is advised to perform this operation
+   * at the very last operation in the SDK shutdown process.
+   * <p>
+   * Safe to call more than once. The shutdown happens only once, and every call waits for the same result.
    */
   public CompletableFuture<Void> shutdownAsync() {
     return shutdownAsync(timeoutConfig.disconnectTimeout());
@@ -514,11 +545,14 @@ public class CoreEnvironment implements ReactorOps, AutoCloseable {
 
   /**
    * Shuts down this Environment with a custom timeout.
+   * <p>
+   * Note that once shutdown, the environment cannot be restarted so it is advised to perform this operation
+   * at the very last operation in the SDK shutdown process.
+   * <p>
+   * Safe to call more than once. The shutdown happens only once, and every call waits for the same result.
    *
-   * <p>Note that once shutdown, the environment cannot be restarted so it is advised to perform this operation
-   * at the very last operation in the SDK shutdown process.</p>
-   *
-   * @param timeout the timeout to wait maximum.
+   * @param timeout how long to wait for the shutdown to complete. If it takes longer, the future completes exceptionally
+   * with a {@link TimeoutException}, but the shutdown continues in the background.
    */
   public CompletableFuture<Void> shutdownAsync(final Duration timeout) {
     return shutdownReactive(timeout).toFuture();
@@ -526,9 +560,11 @@ public class CoreEnvironment implements ReactorOps, AutoCloseable {
 
   /**
    * Shuts down this Environment with the default disconnect timeout.
-   *
-   * <p>Note that once shutdown, the environment cannot be restarted so it is advised to perform this operation
-   * at the very last operation in the SDK shutdown process.</p>
+   * <p>
+   * Note that once shutdown, the environment cannot be restarted so it is advised to perform this operation
+   * at the very last operation in the SDK shutdown process.
+   * <p>
+   * Safe to call more than once. The shutdown happens only once, and every call waits for the same result.
    */
   public Mono<Void> shutdownReactive() {
     return shutdownReactive(timeoutConfig.disconnectTimeout());
@@ -536,59 +572,104 @@ public class CoreEnvironment implements ReactorOps, AutoCloseable {
 
   /**
    * Shuts down this Environment with a custom timeout.
+   * <p>
+   * Note that once shutdown, the environment cannot be restarted so it is advised to perform this operation
+   * at the very last operation in the SDK shutdown process.
+   * <p>
+   * Safe to call more than once. The shutdown happens only once, and every call waits for the same result.
    *
-   * <p>Note that once shutdown, the environment cannot be restarted so it is advised to perform this operation
-   * at the very last operation in the SDK shutdown process.</p>
-   *
-   * @param timeout the timeout to wait maximum.
+   * @param timeout how long to wait for the shutdown to complete. If it takes longer, the Mono fails with a
+   * {@link TimeoutException}, but the shutdown continues in the background.
    */
   public Mono<Void> shutdownReactive(final Duration timeout) {
-    return Mono.defer(() -> eventBus.isOwned() ? eventBus.get().stop(timeout) : Mono.empty())
-      .then(Mono.defer(() -> {
-        timer.stop();
-        return Mono.empty();
-      }))
-      .then(ioEnvironment.shutdown(timeout))
-      .then(Mono.defer(() -> {
-        if (requestTracer.isOwned()) {
-          return requestTracer.get().stop(timeout);
-        }
-        return Mono.empty();
-      }))
-      .then(Mono.defer(() -> {
-        if (meter.isOwned()) {
-          return meter.get().stop(timeout);
-        }
-        return Mono.empty();
-      }))
-      .then(Mono.defer(orphanReporter::stop))
-      .then(Mono.defer(() -> {
-        if (scheduler.isOwned()) {
-          scheduler.get().dispose();
-        }
-        return Mono.empty();
-      }))
-      .then(Mono.defer(() -> {
+    // Not on our scheduler, because the shutdown disposes it.
+    return shutdown.timeout(timeout, Mono.error(() -> shutdownTimeoutException(timeout)));
+  }
+
+  private TimeoutException shutdownTimeoutException(Duration timeout) {
+    return new TimeoutException(
+      "The environment did not shut down within " + timeout + "." +
+        " Still waiting for the " + currentShutdownStep + "." +
+        " The shutdown will continue in the background."
+    );
+  }
+
+  /**
+   * Runs the steps one after another. If a step fails, the later ones still run.
+   */
+  private Mono<Void> doShutdown() {
+    Duration timeout = timeoutConfig.disconnectTimeout();
+
+    return Flux.concatDelayError(
+      // First, so requests that are still in flight fail because of the shutdown, not because their connections closed.
+      shutdownStep("timer", Mono.fromRunnable(timer::stop)),
+      shutdownStep("IO environment", ioEnvironment.shutdown(timeout)),
+      shutdownStep("request tracer", requestTracer.isOwned() ? requestTracer.get().stop(timeout) : Mono.empty()),
+      shutdownStep("meter", meter.isOwned() ? meter.get().stop(timeout) : Mono.empty()),
+      shutdownStep("orphan reporter", orphanReporter.stop()),
+
+      // Only now is it safe to stop these, because request callbacks might need them. Don't wait for their threads,
+      // because they might be running application code that takes a long time, or is what called shutdown().
+      shutdownStep("executor", Mono.fromRunnable(() -> {
         if (executor.isOwned()) {
           if (executor.get() instanceof ThreadPoolExecutor) {
             ((ThreadPoolExecutor) executor.get()).shutdown();
           }
           else throw new IllegalStateException("Unknown but owned executor type");
         }
-        return Mono.empty();
+      })),
+      shutdownStep("transactions schedulers", Mono.fromRunnable(() -> transactionsSchedulers().shutdown())),
+
+      // Near the end, so it delivers the events published by the threads we waited for.
+      // The time limit is much longer than any caller is likely to wait, so in practice it never matters.
+      shutdownStep("event bus", (eventBus.isOwned() ? eventBus.get().stop(Duration.ofHours(1)) : Mono.<Void>empty())
+        // The event bus stops on our scheduler. Switch threads, because disposing the scheduler interrupts its threads,
+        // and the current thread is the one that runs whatever the caller does after the shutdown.
+        .publishOn(shutdownScheduler)),
+
+      // Last, because stopping the event bus requires it.
+      shutdownStep("scheduler", Mono.fromRunnable(() -> {
+        if (scheduler.isOwned()) {
+          scheduler.get().dispose();
+        }
       }))
-      .then(Mono.fromRunnable(() -> transactionsSchedulers().shutdown()))
-      .then()
-      .timeout(timeout); // this timeout cannot be on our scheduler, since our scheduler is already shut down
+    ).then();
+  }
+
+  /**
+   * Logs an error if the action fails, and a warning periodically if it takes a long time.
+   * Logs directly, because the event bus might be what failed or is blocked.
+   */
+  private Mono<Void> shutdownStep(String name, Mono<Void> action) {
+    return Mono.using(
+        () -> {
+          currentShutdownStep = name;
+
+          // Not on our scheduler, because application code might be blocking it, and the shutdown disposes it.
+          return safeInterval(Duration.ofMinutes(1), Schedulers.parallel())
+            .subscribe(i -> log.warn(
+              "Still waiting for the environment's {} to shut down. Application code might be blocking an SDK thread.",
+              name
+            ));
+        },
+        ignored -> action,
+        Disposable::dispose
+      )
+      .doOnError(t ->
+        log.error("Failed to shut down the environment's {}; continuing with the rest of the shutdown.", name, t)
+      );
   }
 
   /**
    * Shuts down this Environment with a custom timeout.
+   * <p>
+   * Note that once shutdown, the environment cannot be restarted so it is advised to perform this operation
+   * at the very last operation in the SDK shutdown process.
+   * <p>
+   * Safe to call more than once. The shutdown happens only once, and every call waits for the same result.
    *
-   * <p>Note that once shutdown, the environment cannot be restarted so it is advised to perform this operation
-   * at the very last operation in the SDK shutdown process.</p>
-   *
-   * @param timeout the timeout to wait maximum.
+   * @param timeout how long to wait for the shutdown to complete. If it takes longer, throws a RuntimeException
+   * whose cause is a {@link TimeoutException}, but the shutdown continues in the background.
    */
   public void shutdown(final Duration timeout) {
     shutdownReactive(timeout).block();
@@ -596,9 +677,11 @@ public class CoreEnvironment implements ReactorOps, AutoCloseable {
 
   /**
    * Shuts down this Environment with the default disconnect timeout.
-   *
-   * <p>Note that once shutdown, the environment cannot be restarted so it is advised to perform this operation
-   * at the very last operation in the SDK shutdown process.</p>
+   * <p>
+   * Note that once shutdown, the environment cannot be restarted so it is advised to perform this operation
+   * at the very last operation in the SDK shutdown process.
+   * <p>
+   * Safe to call more than once. The shutdown happens only once, and every call waits for the same result.
    */
   public void shutdown() {
     shutdown(timeoutConfig.disconnectTimeout());
