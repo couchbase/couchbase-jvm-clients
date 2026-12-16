@@ -17,11 +17,14 @@
 package com.couchbase.client.core.periodicstats;
 
 import com.couchbase.client.core.annotation.Stability;
+import com.couchbase.client.core.service.ServiceType;
+import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +37,7 @@ import static java.util.Objects.requireNonNull;
 public final class PeriodicStatsSnapshot {
   private final Instant start;
   private final Duration duration;
+  private final Map<ServiceType, ServiceStats> services;
   private final Net net;
   private final List<String> breakdownReasons;
   private final List<PeriodicStatsSnapshot> subWindows;
@@ -41,12 +45,14 @@ public final class PeriodicStatsSnapshot {
   public PeriodicStatsSnapshot(
     Instant start,
     Duration duration,
+    Map<ServiceType, ServiceStats> services,
     Net net,
     List<String> breakdownReasons,
     List<PeriodicStatsSnapshot> subWindows
   ) {
     this.start = requireNonNull(start);
     this.duration = requireNonNull(duration);
+    this.services = Collections.unmodifiableMap(services.isEmpty() ? new EnumMap<>(ServiceType.class) : new EnumMap<>(services));
     this.net = requireNonNull(net);
     this.breakdownReasons = Collections.unmodifiableList(new ArrayList<>(breakdownReasons));
     this.subWindows = Collections.unmodifiableList(new ArrayList<>(subWindows));
@@ -58,6 +64,11 @@ public final class PeriodicStatsSnapshot {
 
   public Duration duration() {
     return duration;
+  }
+
+  // Iterates in ServiceType order.
+  public Map<ServiceType, ServiceStats> services() {
+    return services;
   }
 
   public Net net() {
@@ -87,6 +98,9 @@ public final class PeriodicStatsSnapshot {
     Map<String, Object> m = new LinkedHashMap<>();
     m.put("start", start.toString());
     m.put("duration_ms", duration.toMillis());
+    Map<String, Object> svcs = new LinkedHashMap<>();
+    services.forEach((type, svc) -> svcs.put(type.id(), svc.exportAsMap()));
+    m.put("services", svcs);
     m.put("net", net.exportAsMap());
     if (!breakdownReasons.isEmpty()) {
       m.put("breakdown", breakdownReasons);
@@ -99,8 +113,90 @@ public final class PeriodicStatsSnapshot {
     return m;
   }
 
+  private static void putIfNotNull(Map<String, Object> m, String key, @Nullable Object value) {
+    if (value != null) {
+      m.put(key, value);
+    }
+  }
+
   private static long micros(Duration d) {
     return d.toNanos() / 1_000;
+  }
+
+  public static final class ServiceStats {
+    private final long ops;
+    private final @Nullable Latency client;
+    private final @Nullable Latency server;
+
+    // client: null if no ops.  server: null if none reported.
+    public ServiceStats(long ops, @Nullable Latency client, @Nullable Latency server) {
+      this.ops = ops;
+      this.client = client;
+      this.server = server;
+    }
+
+    public long ops() {
+      return ops;
+    }
+
+    public boolean hasActivity() {
+      return ops > 0;
+    }
+
+    public @Nullable Latency client() {
+      return client;
+    }
+
+    public @Nullable Latency server() {
+      return server;
+    }
+
+    Map<String, Object> exportAsMap() {
+      Map<String, Object> m = new LinkedHashMap<>();
+      m.put("ops", ops);
+      putIfNotNull(m, "client_us", client == null ? null : client.exportAsMap());
+      putIfNotNull(m, "server_us", server == null ? null : server.exportAsMap());
+      return m;
+    }
+  }
+
+  public static final class Latency {
+    private final Duration p50;
+    private final Duration p99;
+    private final Duration max;
+    private final @Nullable Instant maxAt;
+
+    public Latency(Duration p50, Duration p99, Duration max, @Nullable Instant maxAt) {
+      this.p50 = requireNonNull(p50);
+      this.p99 = requireNonNull(p99);
+      this.max = requireNonNull(max);
+      this.maxAt = maxAt;
+    }
+
+    public Duration p50() {
+      return p50;
+    }
+
+    public Duration p99() {
+      return p99;
+    }
+
+    public Duration max() {
+      return max;
+    }
+
+    public @Nullable Instant maxAt() {
+      return maxAt;
+    }
+
+    Map<String, Object> exportAsMap() {
+      Map<String, Object> m = new LinkedHashMap<>();
+      m.put("p50", micros(p50));
+      m.put("p99", micros(p99));
+      m.put("max", micros(max));
+      putIfNotNull(m, "max_at", maxAt == null ? null : maxAt.toString());
+      return m;
+    }
   }
 
   public static final class Net {

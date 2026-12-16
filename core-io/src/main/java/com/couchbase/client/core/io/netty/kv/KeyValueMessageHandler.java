@@ -63,6 +63,7 @@ import com.couchbase.client.core.io.IoContext;
 import com.couchbase.client.core.io.netty.TracingUtils;
 import com.couchbase.client.core.msg.CancellationReason;
 import com.couchbase.client.core.msg.Request;
+import com.couchbase.client.core.msg.RequestContext;
 import com.couchbase.client.core.msg.Response;
 import com.couchbase.client.core.msg.ResponseStatus;
 import com.couchbase.client.core.msg.kv.GetCollectionIdRequest;
@@ -312,12 +313,17 @@ public class KeyValueMessageHandler extends ChannelDuplexHandler {
   public void write(final ChannelHandlerContext ctx, final Object msg, final ChannelPromise promise) {
     if (msg instanceof KeyValueRequest) {
       KeyValueRequest<Response> request = (KeyValueRequest<Response>) msg;
+      RequestContext rc = request.context();
 
       int opaque = request.opaque();
       writtenRequests.put(opaque, request);
       try {
-        ctx.write(request.encode(ctx.alloc(), opaque, channelContext), promise);
-        writtenRequestDispatchTimings.put(opaque, (Long) System.nanoTime());
+        ByteBuf encoded = request.encode(ctx.alloc(), opaque, channelContext);
+        // Before the write, as a failed write may synchronously start a retry.  One timestamp for both.
+        long writeStart = System.nanoTime();
+        rc.writeStarted(writeStart);
+        ctx.write(encoded, promise);
+        writtenRequestDispatchTimings.put(opaque, (Long) writeStart);
         if (request.requestSpan() != null) {
           RequestTracer tracer = endpointContext.coreResources().requestTracer();
           RequestSpan dispatchSpan = tracer.requestSpan(TracingIdentifiers.SPAN_DISPATCH, request.requestSpan());

@@ -17,11 +17,23 @@
 package com.couchbase.client.core.periodicstats;
 
 import com.couchbase.client.core.annotation.Stability;
+import com.couchbase.client.core.deps.org.HdrHistogram.Histogram;
+import com.couchbase.client.core.periodicstats.PeriodicStatsSnapshot.Latency;
 import com.couchbase.client.core.periodicstats.PeriodicStatsSnapshot.Net;
+import com.couchbase.client.core.periodicstats.PeriodicStatsSnapshot.ServiceStats;
+import com.couchbase.client.core.service.ServiceType;
+import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 
 import static java.util.Objects.requireNonNull;
 
@@ -33,11 +45,14 @@ final class Window {
   final Instant end;
   // How late the collector's own tick ran, for the tick that ended this window.
   final Duration schedLag;
+  // Only services with activity in the window.
+  final Map<ServiceType, ServiceOps> ops;
 
-  Window(Instant start, Instant end, Duration schedLag) {
+  Window(Instant start, Instant end, Duration schedLag, Map<ServiceType, ServiceOps> ops) {
     this.start = requireNonNull(start);
     this.end = requireNonNull(end);
     this.schedLag = requireNonNull(schedLag);
+    this.ops = ops.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(new EnumMap<>(ops));
   }
 
   static Window merge(List<Window> windows) {
@@ -51,16 +66,118 @@ final class Window {
       }
     }
 
-    return new Window(windows.get(0).start, windows.get(windows.size() - 1).end, maxSchedLag);
+    Map<ServiceType, List<ServiceOps>> opsByService = new EnumMap<>(ServiceType.class);
+    for (Window w : windows) {
+      w.ops.forEach((type, o) -> opsByService.computeIfAbsent(type, k -> new ArrayList<>()).add(o));
+    }
+    Map<ServiceType, ServiceOps> mergedOps = new EnumMap<>(ServiceType.class);
+    opsByService.forEach((type, list) -> mergedOps.put(type, ServiceOps.merge(list)));
+
+    return new Window(windows.get(0).start, windows.get(windows.size() - 1).end, maxSchedLag, mergedOps);
   }
 
   PeriodicStatsSnapshot toSnapshot(List<String> breakdownReasons, List<PeriodicStatsSnapshot> subWindows) {
+    Set<ServiceType> active = EnumSet.noneOf(ServiceType.class);
+    ops.forEach((type, o) -> {
+      if (o.ops > 0) {
+        active.add(type);
+      }
+    });
+    Map<ServiceType, ServiceStats> services = new EnumMap<>(ServiceType.class);
+    for (ServiceType type : active) {
+      services.put(type, serviceStats(ops.get(type)));
+    }
+
     return new PeriodicStatsSnapshot(
       start,
       Duration.between(start, end),
+      services,
       new Net(schedLag),
       breakdownReasons,
       subWindows
     );
+  }
+
+  static final class ServiceOps {
+    final long ops;
+    final @Nullable LatencyData client;
+    final @Nullable LatencyData server;
+
+    ServiceOps(
+      long ops,
+      @Nullable LatencyData client,
+      @Nullable LatencyData server
+    ) {
+      this.ops = ops;
+      this.client = client;
+      this.server = server;
+    }
+
+    static ServiceOps merge(List<ServiceOps> list) {
+      long ops = 0;
+      for (ServiceOps o : list) {
+        ops += o.ops;
+      }
+      return new ServiceOps(
+        ops,
+        LatencyData.merge(list, o -> o.client),
+        LatencyData.merge(list, o -> o.server)
+      );
+    }
+  }
+
+  private static ServiceStats serviceStats(@Nullable ServiceOps o) {
+    return new ServiceStats(
+      o == null ? 0 : o.ops,
+      o == null || o.client == null ? null : o.client.toLatency(),
+      o == null || o.server == null ? null : o.server.toLatency()
+    );
+  }
+
+  static final class LatencyData {
+    // In microseconds.  Never modified after construction.
+    final Histogram histogram;
+    final long maxMicros;
+    // When the max was first reached.  Null where not tracked (server latency).
+    final @Nullable Instant maxAt;
+
+    LatencyData(Histogram histogram, long maxMicros, @Nullable Instant maxAt) {
+      this.histogram = requireNonNull(histogram);
+      this.maxMicros = maxMicros;
+      this.maxAt = maxAt;
+    }
+
+    static @Nullable LatencyData merge(List<ServiceOps> list, Function<ServiceOps, @Nullable LatencyData> getter) {
+      Histogram merged = null;
+      long maxMicros = -1;
+      Instant maxAt = null;
+      // In window order, and only on strictly greater, so a tied max keeps its earliest time.
+      for (ServiceOps o : list) {
+        LatencyData d = getter.apply(o);
+        if (d == null) {
+          continue;
+        }
+        if (merged == null) {
+          merged = new Histogram(d.histogram.getNumberOfSignificantValueDigits());
+        }
+        merged.add(d.histogram);
+        if (d.maxMicros > maxMicros) {
+          maxMicros = d.maxMicros;
+          maxAt = d.maxAt;
+        }
+      }
+      return merged == null ? null : new LatencyData(merged, maxMicros, maxAt);
+    }
+
+    Latency toLatency() {
+      // Percentiles are rounded up to a bucket boundary, so may slightly exceed the exact max.
+      long p50 = Math.min(histogram.getValueAtPercentile(50.0), maxMicros);
+      long p99 = Math.min(histogram.getValueAtPercentile(99.0), maxMicros);
+      return new Latency(micros(p50), micros(p99), micros(maxMicros), maxAt);
+    }
+
+    private static Duration micros(long micros) {
+      return Duration.ofNanos(micros * 1_000);
+    }
   }
 }

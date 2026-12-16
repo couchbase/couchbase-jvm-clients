@@ -22,6 +22,7 @@ import com.couchbase.client.core.Timer;
 import com.couchbase.client.core.retry.RetryStrategy;
 import com.couchbase.client.core.service.ServiceType;
 import com.couchbase.client.core.topology.NodeIdentifier;
+import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.util.Locale;
@@ -150,6 +151,13 @@ public interface Request<R extends Response> {
    * @throws NoSuchElementException if the request is for a virtual service (transactions, for example).
    */
   ServiceType serviceType() throws NoSuchElementException;
+
+  /**
+   * As {@link #serviceType()}, but returns null instead of throwing for virtual services (transactions, for example).
+   */
+  default @Nullable ServiceType serviceTypeOrNull() {
+    return serviceType();
+  }
 
   /**
    * Returns the tracing ID of the service associated with this request,
