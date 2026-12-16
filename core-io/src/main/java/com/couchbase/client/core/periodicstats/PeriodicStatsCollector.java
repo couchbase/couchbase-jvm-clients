@@ -21,6 +21,9 @@ import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.cnc.EventBus;
 import com.couchbase.client.core.cnc.events.metrics.PeriodicStatsEvent;
 import com.couchbase.client.core.env.PeriodicStatsConfig;
+import com.couchbase.client.core.msg.Request;
+import com.couchbase.client.core.msg.RequestContext;
+import com.couchbase.client.core.service.ServiceType;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,8 +34,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import static java.util.Objects.requireNonNull;
 
@@ -47,12 +53,16 @@ import static java.util.Objects.requireNonNull;
 @Stability.Internal
 public class PeriodicStatsCollector {
   private static final Logger logger = LoggerFactory.getLogger(PeriodicStatsCollector.class);
+  private static final ServiceType[] SERVICE_TYPES = ServiceType.values();
   private static final PeriodicStatsCollector DISABLED = new PeriodicStatsCollector();
 
   private final PeriodicStatsConfig config;
   private final @Nullable EventBus eventBus;
   private final @Nullable Scheduler scheduler;
   private final boolean enabled;
+
+  // Indexed by ServiceType ordinal.  Created on a service's first operation, so unused services cost nothing.
+  private final AtomicReferenceArray<@Nullable ServiceOperationRecorder> operations = new AtomicReferenceArray<>(SERVICE_TYPES.length);
 
   // All guarded by `this`.
   private boolean started;
@@ -87,6 +97,57 @@ public class PeriodicStatsCollector {
 
   public boolean enabled() {
     return enabled;
+  }
+
+  // Hot path: once per attempt (one send to the server), from any thread.  Must be cheap, and must not throw.
+  // From RequestContext.closeAttempt: a retry, or the request completing.
+  // latencyNanos: send to response (or to the close, if no response).  serverMicros: server-reported, or 0 if none.
+  public void recordAttempt(Request<?> request, long latencyNanos, long serverMicros) {
+    if (!enabled) {
+      return;
+    }
+    ServiceType type = request.serviceTypeOrNull();
+    if (type == null) {
+      return; // Virtual service (transactions): not shown.
+    }
+    try {
+      operationRecorder(type).record(TimeUnit.NANOSECONDS.toMicros(latencyNanos), serverMicros);
+    } catch (RuntimeException e) {
+      logger.debug("Failed to record attempt for periodic stats", e);
+    }
+  }
+
+  // Once per request, when it completes (BaseRequest succeed/fail/cancel), after completing its future: its final
+  // attempt (see RequestContext.requestCompleted).
+  // Hot path, usually on an IO thread: one critical section.
+  public void recordCompletion(Request<?> request) {
+    if (!enabled) {
+      return;
+    }
+    ServiceType type = request.serviceTypeOrNull();
+    if (type == null) {
+      return; // Virtual service (transactions): not shown.
+    }
+    try {
+      RequestContext ctx = request.context();
+      long attemptNanos = ctx.completedAttemptNanos();
+      operationRecorder(type).recordCompletion(
+        attemptNanos < 0 ? -1 : TimeUnit.NANOSECONDS.toMicros(attemptNanos),
+        ctx.completedAttemptServerMicros());
+    } catch (RuntimeException e) {
+      logger.debug("Failed to record request completion for periodic stats", e);
+    }
+  }
+
+  private ServiceOperationRecorder operationRecorder(ServiceType type) {
+    int index = type.ordinal();
+    ServiceOperationRecorder recorder = operations.get(index);
+    if (recorder == null) {
+      // Only KV reports server durations.
+      operations.compareAndSet(index, null, new ServiceOperationRecorder(type == ServiceType.KV));
+      recorder = operations.get(index);
+    }
+    return requireNonNull(recorder);
   }
 
   public synchronized void start(CoreContext coreContext) {
@@ -177,7 +238,15 @@ public class PeriodicStatsCollector {
   private Window harvest(Instant start, Instant end) {
     Duration schedLag = Duration.ofNanos(schedLagMaxNanos);
     schedLagMaxNanos = 0;
-    return new Window(start, end, schedLag);
+    Map<ServiceType, Window.ServiceOps> ops = new EnumMap<>(ServiceType.class);
+    for (int i = 0; i < SERVICE_TYPES.length; i++) {
+      ServiceOperationRecorder recorder = operations.get(i);
+      Window.ServiceOps harvested = recorder == null ? null : recorder.harvest();
+      if (harvested != null) {
+        ops.put(SERVICE_TYPES[i], harvested);
+      }
+    }
+    return new Window(start, end, schedLag, ops);
   }
 
   // Called with `this` held.

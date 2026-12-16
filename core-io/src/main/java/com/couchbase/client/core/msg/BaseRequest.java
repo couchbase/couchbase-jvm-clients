@@ -25,6 +25,7 @@ import com.couchbase.client.core.error.InvalidArgumentException;
 import com.couchbase.client.core.error.RequestCanceledException;
 import com.couchbase.client.core.error.UnambiguousTimeoutException;
 import com.couchbase.client.core.error.context.CancellationErrorContext;
+import com.couchbase.client.core.periodicstats.PeriodicStatsCollector;
 import com.couchbase.client.core.retry.RetryStrategy;
 
 import java.time.Duration;
@@ -153,7 +154,14 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
   public void succeed(R result) {
     if (STATE_UPDATER.compareAndSet(this, State.INCOMPLETE, State.SUCCEEDED)) {
       cancelTimeoutRegistration();
+      PeriodicStatsCollector periodicStats = ctx.periodicStats();
+      if (periodicStats == null) {
+        response.complete(result);
+        return;
+      }
+      ctx.requestCompleted(System.nanoTime());
       response.complete(result);
+      periodicStats.recordCompletion(this);
     }
   }
 
@@ -161,7 +169,14 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
   public void fail(Throwable error) {
     if (STATE_UPDATER.compareAndSet(this, State.INCOMPLETE, State.FAILED)) {
       cancelTimeoutRegistration();
+      PeriodicStatsCollector periodicStats = ctx.periodicStats();
+      if (periodicStats == null) {
+        response.completeExceptionally(error);
+        return;
+      }
+      ctx.requestCompleted(System.nanoTime());
       response.completeExceptionally(error);
+      periodicStats.recordCompletion(this);
     }
   }
 
@@ -184,7 +199,15 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
         exception = new RequestCanceledException(msg, reason, ctx);
       }
       context().core().appTelemetryCollector().increment(this, appTelemetryCounterType);
-      response.completeExceptionally(exceptionTranslator.apply(exception));
+      Throwable translated = exceptionTranslator.apply(exception);
+      PeriodicStatsCollector periodicStats = context().periodicStats();
+      if (periodicStats == null) {
+        response.completeExceptionally(translated);
+        return;
+      }
+      context().requestCompleted(System.nanoTime());
+      response.completeExceptionally(translated);
+      periodicStats.recordCompletion(this);
     }
   }
 

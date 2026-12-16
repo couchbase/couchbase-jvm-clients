@@ -25,6 +25,7 @@ import com.couchbase.client.core.cnc.tracing.TracingAttribute;
 import com.couchbase.client.core.env.Authenticator;
 import com.couchbase.client.core.env.CoreEnvironment;
 import com.couchbase.client.core.error.RequestCanceledException;
+import com.couchbase.client.core.periodicstats.PeriodicStatsCollector;
 import com.couchbase.client.core.retry.RetryReason;
 import com.couchbase.client.core.topology.NodeIdentifier;
 import com.couchbase.client.core.util.HostAndPort;
@@ -130,6 +131,23 @@ public class RequestContext extends CoreContext {
    */
   private volatile Duration lastRetryDuration;
 
+  // Periodic stats: the attempt (one send to the server) in flight, if any.  Opened when the handler writes the
+  // request, stamped with its latency when the response arrives, and closed (counted) by a retry or by the request
+  // completing.  Intentionally plain fields, for performance: a timeout completing the request while the IO thread
+  // handles its response or retry can count an attempt twice, or not at all, which periodic stats accept as a
+  // necessary performance trade-off.
+  private boolean attemptOpen;
+  private long attemptStartNanos;
+  // 0 until the response arrives.
+  private long attemptLatencyNanos;
+  // Set by requestCompleted(), for PeriodicStatsCollector.recordCompletion: the final attempt's latency (< 0 if none),
+  // and its server duration (0 if none).
+  private long completedAttemptNanos = -1;
+  private long completedAttemptServerMicros;
+
+  // The collector, if enabled: looked up once per request rather than on each event.
+  private final @Nullable PeriodicStatsCollector periodicStats;
+
   @Stability.Internal
   public RequestContext(CoreContext ctx, final Request<? extends Response> request) {
     this(ctx.core(), ctx.id(), ctx.hexId(), ctx.environment(), ctx.authenticator(), request);
@@ -147,6 +165,15 @@ public class RequestContext extends CoreContext {
     super(core, contextId, hexContextId, environment, authenticator);
     this.request = requireNonNull(request);
     this.retryAttempts = new AtomicInteger(0);
+    PeriodicStatsCollector stats = null;
+    try {
+      if (core != null && core.coreResources() != null && core.coreResources().periodicStats().enabled()) {
+        stats = core.coreResources().periodicStats();
+      }
+    } catch (RuntimeException e) {
+      // Mocked cores in tests.
+    }
+    this.periodicStats = stats;
   }
 
   /**
@@ -168,6 +195,9 @@ public class RequestContext extends CoreContext {
   public RequestContext dispatchLatency(long dispatchLatency) {
     this.dispatchLatency = dispatchLatency;
     this.totalDispatchLatency.addAndGet(dispatchLatency);
+    if (attemptOpen) {
+      attemptLatencyNanos = dispatchLatency;
+    }
 
     requireNonNull(
       core(),
@@ -309,6 +339,74 @@ public class RequestContext extends CoreContext {
     return logicallyCompletedAt - createdAt;
   }
 
+  // The handler is about to write the request (after encoding).  startNanos: System.nanoTime().
+  @Stability.Internal
+  public void writeStarted(long startNanos) {
+    attemptStarted(startNanos);
+  }
+
+  // As writeStarted.
+  @Stability.Internal
+  public void attemptStarted(long startNanos) {
+    if (periodicStats == null) {
+      return;
+    }
+    // Normally closed already, by a retry.  Count it if not.
+    closeAttempt();
+    attemptStartNanos = startNanos;
+    attemptLatencyNanos = 0;
+    attemptOpen = true;
+  }
+
+  // The request has completed (BaseRequest succeed/fail/cancel), before completing its future.  Closes the final
+  // attempt; PeriodicStatsCollector.recordCompletion records it, once the future is complete.
+  // nowNanos: System.nanoTime(), or 0.
+  @Stability.Internal
+  public void requestCompleted(long nowNanos) {
+    completedAttemptNanos = closeAttemptNanos(nowNanos);
+  }
+
+  // The collector, if periodic stats are enabled.
+  @Stability.Internal
+  public @Nullable PeriodicStatsCollector periodicStats() {
+    return periodicStats;
+  }
+
+  @Stability.Internal
+  public long completedAttemptNanos() {
+    return completedAttemptNanos;
+  }
+
+  @Stability.Internal
+  public long completedAttemptServerMicros() {
+    return completedAttemptServerMicros;
+  }
+
+  // Closes the attempt in flight: its latency, or < 0 if none (e.g. it failed before being sent).  Sets
+  // completedAttemptServerMicros.
+  private long closeAttemptNanos(long nowNanos) {
+    if (!attemptOpen) {
+      return -1;
+    }
+    attemptOpen = false;
+    long latency = attemptLatencyNanos;
+    if (latency == 0) {
+      // No response: e.g. it timed out, or the write failed.
+      completedAttemptServerMicros = 0;
+      return (nowNanos != 0 ? nowNanos : System.nanoTime()) - attemptStartNanos;
+    }
+    completedAttemptServerMicros = serverLatency;
+    return latency;
+  }
+
+  // A retry: counts the attempt now.
+  private void closeAttempt() {
+    long latency = closeAttemptNanos(0);
+    if (latency >= 0 && periodicStats != null) {
+      periodicStats.recordAttempt(request, latency, completedAttemptServerMicros);
+    }
+  }
+
   @Stability.Internal
   public RequestContext incrementRetryAttempts(final Duration lastRetryDuration, final RetryReason reason) {
     notNull(lastRetryDuration, "Retry Duration");
@@ -324,6 +422,7 @@ public class RequestContext extends CoreContext {
     });
     retryAttempts.incrementAndGet();
     this.lastRetryDuration = lastRetryDuration;
+    closeAttempt();
     return this;
   }
 
