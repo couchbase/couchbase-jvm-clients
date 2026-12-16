@@ -59,8 +59,8 @@ class GetFromReplicaSpec extends ScalaIntegrationTest {
 
     val result = coll.getAnyReplica(docId).get
 
+    // Don't check `isReplica`, because the active or any replica might respond first.
     assert(result.contentAs[ujson.Obj].get("hello").str == "world")
-    assert(!result.isReplica)
   }
 
   @IgnoreWhen(clusterTypes = Array(ClusterType.MOCKED))
@@ -90,11 +90,13 @@ class GetFromReplicaSpec extends ScalaIntegrationTest {
     val content = ujson.Obj("hello" -> "world")
     assert(coll.insert(docId, content).isSuccess)
 
-    val results = coll.getAllReplicas(docId)
+    val results = coll.getAllReplicas(docId).toList
 
     for (result <- results) {
       assert(result.contentAs[ujson.Obj].get("hello").str == "world")
     }
+
+    assert(results.count(!_.isReplica) == 1)
   }
 
 
