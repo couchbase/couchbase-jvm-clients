@@ -26,8 +26,9 @@ import java.time.Duration;
  * If something goes wrong during the SASL authentication process, this event is raised.
  *
  * <p>Usually when this event is raised, the channel in the context has been closed and
- * the connect process aborted, since without authentication no data can flow. This should
- * be treated as an important problem to be looked at and therefore has an ERROR severity.</p>
+ * the connect process aborted, since without authentication no data can flow. It has DEBUG
+ * severity, as the failure is also reported, with the same details, by the
+ * {@link com.couchbase.client.core.cnc.events.endpoint.EndpointConnectionFailedEvent}.</p>
  *
  * <p>A little more context might be provided from the description.</p>
  *
@@ -39,7 +40,7 @@ public class SaslAuthenticationFailedEvent extends AbstractEvent {
 
   public SaslAuthenticationFailedEvent(final Duration duration, final KeyValueIoErrorContext context,
                                        final String description) {
-    super(Severity.ERROR, Category.IO, duration, context);
+    super(Severity.DEBUG, Category.IO, duration, context);
     this.description = description;
   }
 

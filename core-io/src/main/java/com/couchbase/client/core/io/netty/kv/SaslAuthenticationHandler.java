@@ -486,18 +486,38 @@ public class SaslAuthenticationHandler extends ChannelDuplexHandler implements C
       MemcacheProtocol.decodeStatus(status), endpointContext, serverContext
     );
 
+    String fullMessage = message + describeFailure(status);
+
     endpointContext.authenticationStatus(AuthenticationStatus.FAILED);
     endpointContext.environment().eventBus().publish(new SaslAuthenticationFailedEvent(
       latency.orElse(Duration.ZERO),
       errorContext,
-      message
+      fullMessage
     ));
     interceptedConnectPromise.tryFailure(new AuthenticationFailureException(
-      message,
+      fullMessage,
       errorContext,
       cause
     ));
     ctx.pipeline().remove(this);
+  }
+
+  // Who tried to authenticate, how, and the server's status: for the connect failed line.  Never throws.
+  private String describeFailure(final short status) {
+    try {
+      StringBuilder sb = new StringBuilder(" (").append(endpointContext.authenticator().identityForLogging());
+      if (saslClient != null) {
+        sb.append(" using ").append(saslClient.getMechanismName());
+      }
+      if (status != 0) {
+        MemcacheProtocol.Status known = MemcacheProtocol.Status.of(status);
+        sb.append(": ").append(known == null ? "unknown status" : known.name())
+          .append(String.format(" (0x%02X)", status));
+      }
+      return sb.append(")").toString();
+    } catch (Throwable t) {
+      return "";
+    }
   }
 
   /**
