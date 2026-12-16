@@ -21,6 +21,8 @@ import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.cnc.EventBus;
 import com.couchbase.client.core.cnc.events.metrics.PeriodicStatsEvent;
 import com.couchbase.client.core.env.PeriodicStatsConfig;
+import com.couchbase.client.core.error.PreparedStatementFailureException;
+import com.couchbase.client.core.msg.CancellationReason;
 import com.couchbase.client.core.msg.Request;
 import com.couchbase.client.core.msg.RequestContext;
 import com.couchbase.client.core.service.ServiceType;
@@ -117,6 +119,33 @@ public class PeriodicStatsCollector {
     }
   }
 
+  // An error the user sees: once per request, with no attempt or latency (those are counted per attempt).
+  // From RequestContext.logicallyComplete, where the user-visible error is known: e.g. a KV error status only becomes
+  // an exception after the request has succeeded.
+  public void recordError(Request<?> request, Throwable err) {
+    if (!enabled) {
+      return;
+    }
+    ServiceType type = request.serviceTypeOrNull();
+    if (type == null) {
+      return;
+    }
+    // Not errors: the caller stopped listening (e.g. the losing requests of a reactive getAnyReplica), or a stale
+    // prepared statement that the SDK will prepare again (the retry is counted on the original request).
+    if (request.cancellationReason() == CancellationReason.STOPPED_LISTENING
+      || (err instanceof PreparedStatementFailureException && ((PreparedStatementFailureException) err).retryable())) {
+      return;
+    }
+    try {
+      String errorName = errorName(type, err);
+      if (errorName != null) {
+        operationRecorder(type).recordError(errorName);
+      }
+    } catch (RuntimeException e) {
+      logger.debug("Failed to record error for periodic stats", e);
+    }
+  }
+
   // Once per request, when it completes (BaseRequest succeed/fail/cancel), after completing its future: its final
   // attempt (see RequestContext.requestCompleted).
   // Hot path, usually on an IO thread: one critical section.
@@ -137,6 +166,12 @@ public class PeriodicStatsCollector {
     } catch (RuntimeException e) {
       logger.debug("Failed to record request completion for periodic stats", e);
     }
+  }
+
+  // Null if the error isn't counted.
+  private static @Nullable String errorName(ServiceType type, Throwable err) {
+    ErrorNames.Info info = ErrorNames.info(err);
+    return type == ServiceType.KV && info.controlFlow ? null : info.name;
   }
 
   private ServiceOperationRecorder operationRecorder(ServiceType type) {

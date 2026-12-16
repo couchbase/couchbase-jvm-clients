@@ -30,7 +30,9 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BiConsumer;
 
 @Stability.Internal
@@ -90,7 +92,7 @@ public final class PeriodicStatsFormatter {
     if (svc != null) {
       return svc;
     }
-    return new ServiceStats(0, null, null);
+    return new ServiceStats(0, Collections.emptyMap(), null, null);
   }
 
   private static void addWithSubWindows(
@@ -119,6 +121,7 @@ public final class PeriodicStatsFormatter {
   private static String service(String label, ServiceStats svc, boolean showServer, boolean detailed, ZoneId zone) {
     StringBuilder sb = new StringBuilder(pad(label));
     sb.append("n=").append(count(svc.ops()));
+    sb.append(" err=").append(withBreakdown(svc.errorCount(), svc.errors()));
 
     Latency c = svc.client();
     if (showServer) {
@@ -152,6 +155,26 @@ public final class PeriodicStatsFormatter {
     }
     if (sb.charAt(sb.length() - 1) != ' ') {
       sb.append(' ');
+    }
+    return sb.toString();
+  }
+
+  private static String withBreakdown(long total, Map<String, Long> byCategory) {
+    StringBuilder sb = new StringBuilder(count(total));
+    if (total > 0 && !byCategory.isEmpty()) {
+      sb.append('(');
+      boolean first = true;
+      for (Map.Entry<String, Long> e : byCategory.entrySet()) {
+        if (e.getValue() == 0) {
+          continue;
+        }
+        if (!first) {
+          sb.append(' ');
+        }
+        sb.append(e.getKey()).append('=').append(count(e.getValue()));
+        first = false;
+      }
+      sb.append(')');
     }
     return sb.toString();
   }
