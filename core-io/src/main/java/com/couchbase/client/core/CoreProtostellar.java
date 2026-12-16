@@ -59,6 +59,7 @@ import com.couchbase.client.core.util.Deadline;
 import com.couchbase.client.core.util.HostAndPort;
 import com.couchbase.client.core.util.NanoTimestamp;
 import org.slf4j.LoggerFactory;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.util.annotation.Nullable;
 
@@ -143,8 +144,7 @@ public class CoreProtostellar implements CoreCouchbaseOps {
     return ctx;
   }
 
-  @Override
-  public Mono<Void> shutdown(final Duration timeout) {
+  Mono<Void> shutdownCore(final Duration timeout) {
     // This will block, locking up a scheduler thread - but since all we're interested in doing is shutting down, that doesn't matter.
     return Mono.fromRunnable(() -> {
       NanoTimestamp start = NanoTimestamp.now();
@@ -156,6 +156,24 @@ public class CoreProtostellar implements CoreCouchbaseOps {
         environment().eventBus().publish(new ShutdownCompletedEvent(start.elapsed(), ctx));
       }
     });
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * @param timeout applies separately to the core and the environment. If it expires while waiting for the core,
+   * there's no error; the environment is shut down next, if requested.
+   */
+  @Override
+  public Mono<Void> shutdown(
+    Duration timeout,
+    boolean shutDownEnvironment
+  ) {
+    // Doesn't need to wait in the background, because shutdownCore() blocks until the core is done or the timeout expires.
+    return Flux.concatDelayError(
+      shutdownCore(timeout),
+      Mono.defer(() -> shutDownEnvironment ? environment().shutdownReactive(timeout) : Mono.empty())
+    ).then().cache(); // so it continues even if the subscriber cancels
   }
 
   public ProtostellarEndpoint endpoint() {

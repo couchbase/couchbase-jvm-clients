@@ -41,6 +41,7 @@ import com.couchbase.client.core.transaction.support.SpanWrapper;
 import com.couchbase.client.core.transaction.support.SpanWrapperUtil;
 import com.couchbase.client.core.transaction.util.DebugUtil;
 import com.couchbase.client.core.transaction.util.BlockingRetryHandler;
+import com.couchbase.client.core.util.Deadline;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -142,7 +143,10 @@ public class LostCleanupDistributed {
         return new HashSet<>(cleanupSet);
     }
 
-    public void shutdown(Duration timeout) {
+    /**
+     * Stops the lost cleanup threads and removes this client from the client records, giving up when the deadline passes.
+     */
+    public void shutdown(Deadline deadline) {
         synchronized (actuallyBeingCleaned) {
             try {
                 // Prevent in-flight threads from adding themselves.
@@ -159,15 +163,13 @@ public class LostCleanupDistributed {
                 // Wait for all threads to finish.
                 // Don't call dispose() on them.  That appears to just end them, so checkIfThreadStopped() doesn't happen
                 // and they don't remove themselves from actuallyBeingCleaned.
-                long start = System.nanoTime();
-
                 while (true) {
-                    if (Duration.ofNanos(System.nanoTime() - start).compareTo(timeout) > 0) {
-                        LOGGER.warn("Exceeded timeout of {}ms while waiting for transactions cleanup thread to finish", timeout.toMillis());
+                    if (actuallyBeingCleaned.isEmpty()) {
                         break;
                     }
 
-                    if (actuallyBeingCleaned.isEmpty()) {
+                    if (deadline.exceeded()) {
+                        LOGGER.warn("Exceeded shutdown timeout while waiting for transactions cleanup thread to finish");
                         break;
                     }
 
@@ -185,7 +187,7 @@ public class LostCleanupDistributed {
 
                 // JVMCBC-1110: all threads are safely finished and won't be adding themselves to the client record.
                 // Can now leave synchronized and remove everything from client record.
-                clientRecord.removeClientFromClientRecord(clientUuid, removeFromClientRecords);
+                clientRecord.removeClientFromClientRecord(clientUuid, removeFromClientRecords, deadline);
 
                 // TXNJ-96
             } catch (Throwable err) {
@@ -193,7 +195,7 @@ public class LostCleanupDistributed {
             }
         }
 
-        LOGGER.info("{} stopped lost cleanup process and removed client from client records", bp);
+        LOGGER.info("{} stopped lost cleanup process", bp);
     }
 
     private static List<String> atrsToHandle(int indexOfThisClient, int numActiveClients, int numAtrs) {

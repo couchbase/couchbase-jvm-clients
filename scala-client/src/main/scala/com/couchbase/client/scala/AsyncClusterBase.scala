@@ -110,21 +110,18 @@ trait AsyncClusterBase { this: AsyncCluster =>
     *
     * This should be called before application exit.
     *
-    * @param timeout how long the disconnect is allowed to take; defaults to `disconnectTimeout` on the environment
+    * @param timeout how long to wait for the disconnect to complete; defaults to `disconnectTimeout` on the environment.
+    *                If it takes longer, the disconnect continues in the background.
     */
   def disconnect(
       timeout: Duration = javaDurationToScala(env.timeoutConfig.disconnectTimeout())
   ): Future[Unit] = {
     FutureConversions
-      .javaMonoToScalaFuture(couchbaseOps.shutdown(scalaDurationToJava(timeout)))
-      .flatMap(_ =>
-        if (env.owned) {
-          // Explicitly put this on the global threadpool, otherwise it will execute on the
-          // threadpool we are shutting down due to the implicit `ec` in scope.
-          Future(env.shutdown(timeout))(ExecutionContext.global)
-        } else
-          Future.successful(())
-      )
+      .javaMonoToScalaFuture(couchbaseOps.shutdown(scalaDurationToJava(timeout), env.owned))
+      .map(_ => ())(ExecutionContext.global)
+      // Even if the disconnect failed. Explicitly put this on the global threadpool, otherwise it will execute on
+      // the threadpool we are shutting down due to the implicit `ec` in scope.
+      .andThen { case _ if env.owned => env.shutdownThreadPool(timeout) }(ExecutionContext.global)
   }
 
   private[scala] def performGlobalConnect(): Unit = {

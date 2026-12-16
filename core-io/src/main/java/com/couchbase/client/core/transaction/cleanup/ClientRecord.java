@@ -46,6 +46,7 @@ import com.couchbase.client.core.transaction.util.DebugUtil;
 import com.couchbase.client.core.transaction.util.BlockingRetryHandler;
 import com.couchbase.client.core.transaction.util.TransactionKVHandler;
 import com.couchbase.client.core.util.Bytes;
+import com.couchbase.client.core.util.Deadline;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.util.annotation.Nullable;
@@ -106,14 +107,16 @@ public class ClientRecord {
         this.core = Objects.requireNonNull(core);
     }
 
-    public void removeClientFromClientRecord(String clientUuid, Set<CollectionIdentifier> cleanupSet) {
-        removeClientFromClientRecord(clientUuid, TIMEOUT, cleanupSet);
-    }
-
     /**
-     * Called on shutdown to cleanly remove a client from the client-record.
+     * Called on shutdown to cleanly remove a client from the client-record, giving up when the deadline passes.
+     * <p>
+     * Removal isn't required, because an entry that isn't removed expires on its own.
      */
-    public void removeClientFromClientRecord(String clientUuid, Duration timeout, Set<CollectionIdentifier> collections) {
+    public void removeClientFromClientRecord(
+        String clientUuid,
+        Set<CollectionIdentifier> collections,
+        Deadline deadline
+    ) {
         for (CollectionIdentifier collection : collections) {
             LOGGER.info("{} removing from client record on collection {}", clientUuid, RedactableArgument.redactUser(collection));
 
@@ -121,14 +124,23 @@ public class ClientRecord {
             BlockingRetryHandler retry = BlockingRetryHandler.builder(BACKOFF_START, BACKOFF_END).build();
 
             do {
+                // For every attempt, so a retry can't run past the deadline.
+                Duration remaining = deadline.remaining().orElse(Duration.ZERO);
+                if (remaining.isZero()) {
+                    LOGGER.info("{} not removing from the remaining client records, because the shutdown timeout has passed;"
+                            + " the entries will expire", clientUuid);
+                    return;
+                }
+                Duration attemptTimeout = remaining.compareTo(mutatingTimeout()) < 0 ? remaining : mutatingTimeout();
+
                 retry.shouldRetry(false);
                 try {
                     beforeRemoveClient(this); // testing hook
 
-                    // Use default timeout+durability here.  App is probably shutting down, let's not
-                    // hold it up.  Not mission critical if record doesn't get removed, it will get
+                    // Use default durability here, and don't wait past the deadline.  App is probably
+                    // shutting down, let's not hold it up.  Not mission critical if record doesn't get removed, it will get
                     // cleaned up when it expires.
-                    TransactionKVHandler.mutateIn(core, collection, CLIENT_RECORD_DOC_ID, mutatingTimeout(),
+                    TransactionKVHandler.mutateIn(core, collection, CLIENT_RECORD_DOC_ID, attemptTimeout,
                             false, false, false,
                             false, false, 0, CodecFlags.BINARY_COMMON_FLAGS,
                             Optional.empty(), OptionsUtil.createClientContext("Cleaner::removeClientFromCleanupSet"), null, Arrays.asList(
@@ -152,7 +164,7 @@ public class ClientRecord {
                             LOGGER.info("{}/{} got error while removing client from client record: {}",
                                     RedactableArgument.redactUser(collection), clientUuid, DebugUtil.dbg(err));
 
-                            if (Duration.ofNanos(System.nanoTime() - start).compareTo(timeout) > 0) {
+                            if (Duration.ofNanos(System.nanoTime() - start).compareTo(TIMEOUT) > 0) {
                                 LOGGER.info("got error while removing client record '{}'", String.valueOf(err));
                                 throw err;
                             }

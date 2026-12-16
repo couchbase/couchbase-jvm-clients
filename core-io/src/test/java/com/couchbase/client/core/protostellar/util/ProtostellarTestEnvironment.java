@@ -71,6 +71,6 @@ public class ProtostellarTestEnvironment implements AutoCloseable {
   @Override
   public void close() {
     core.context().environment().close();
-    core.shutdown(Duration.ofSeconds(30));
+    core.shutdown(Duration.ofSeconds(30), false);
   }
 }

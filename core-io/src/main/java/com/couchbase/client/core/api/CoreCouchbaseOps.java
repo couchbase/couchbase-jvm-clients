@@ -84,7 +84,23 @@ public interface CoreCouchbaseOps {
       @Nullable String bucketName
   );
 
-  Mono<Void> shutdown(final Duration timeout);
+  /**
+   * Shuts down the core, and then the environment if requested.
+   * <p>
+   * The environment is shut down even if shutting down the core fails, or the subscriber cancels. Otherwise,
+   * the threads of an environment owned by the cluster would keep running, and the caller would have no way
+   * to stop them.
+   * <p>
+   * Safe to call more than once.
+   *
+   * @param timeout how long the caller waits. This does not limit the shutdown itself. If the timeout expires,
+   * the Mono fails with a {@link java.util.concurrent.TimeoutException}, but the shutdown continues in the background.
+   * @param shutDownEnvironment true if the cluster owns the environment.
+   */
+  Mono<Void> shutdown(
+    Duration timeout,
+    boolean shutDownEnvironment
+  );
 
   static CoreCouchbaseOps create(
       CoreEnvironment env,
