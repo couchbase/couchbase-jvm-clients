@@ -197,6 +197,7 @@ public class SaslListMechanismsHandler extends ChannelDuplexHandler {
           );
           ctx.channel().attr(ChannelAttributes.SASL_MECHS_KEY).set(serverMechanisms);
 
+          ConnectTimings.succeeded(ctx.channel(), this.getClass());
           interceptedConnectPromise.trySuccess();
           ctx.pipeline().remove(this);
         } else {

@@ -16,8 +16,10 @@
 
 package com.couchbase.client.core.io.netty.kv;
 
+import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.deps.io.netty.channel.Channel;
 import com.couchbase.client.core.util.NanoTimestamp;
+import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -72,6 +74,30 @@ public class ConnectTimings {
       }
     }
     return Optional.empty();
+  }
+
+  // Marks a handshake step as having succeeded, so a failed attempt can tell which step it failed at.
+  @Stability.Internal
+  public static void succeeded(final Channel channel, final Class<?> clazz) {
+    for (Timing timing : timings(channel)) {
+      if (timing.clazz().equals(clazz)) {
+        timing.succeeded = true;
+        return;
+      }
+    }
+  }
+
+  // The first handshake step, in the order they started, that has not succeeded; or null if there is none.
+  @Stability.Internal
+  public static @Nullable Class<?> firstNotSucceeded(final Channel channel) {
+    synchronized (timings(channel)) {
+      for (Timing timing : timings(channel)) {
+        if (!timing.succeeded) {
+          return timing.clazz();
+        }
+      }
+    }
+    return null;
   }
 
   /**
@@ -173,6 +199,8 @@ public class ConnectTimings {
      * or not. Supplied by the caller.
      */
     private volatile boolean timeout;
+
+    private volatile boolean succeeded;
 
     Timing(Class<?> clazz) {
       this.clazz = clazz;

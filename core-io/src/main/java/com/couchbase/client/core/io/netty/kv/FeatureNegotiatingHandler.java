@@ -192,6 +192,7 @@ public class FeatureNegotiatingHandler extends ChannelDuplexHandler {
       endpointContext.environment().eventBus().publish(
         new FeaturesNegotiatedEvent(ioContext, latency.orElse(Duration.ZERO), new ArrayList<>(negotiated))
       );
+      ConnectTimings.succeeded(ctx.channel(), this.getClass());
       interceptedConnectPromise.trySuccess();
       ctx.pipeline().remove(this);
     } else {

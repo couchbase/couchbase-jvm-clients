@@ -449,6 +449,7 @@ public class SaslAuthenticationHandler extends ChannelDuplexHandler implements C
     endpointContext.environment().eventBus().publish(
       new SaslAuthenticationCompletedEvent(latency.orElse(Duration.ZERO), ioContext)
     );
+    ConnectTimings.succeeded(ctx.channel(), this.getClass());
     interceptedConnectPromise.trySuccess();
     ctx.pipeline().remove(this);
   }

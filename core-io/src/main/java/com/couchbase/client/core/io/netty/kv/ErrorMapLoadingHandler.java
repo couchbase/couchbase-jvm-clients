@@ -170,6 +170,7 @@ public class ErrorMapLoadingHandler extends ChannelDuplexHandler {
             status((ByteBuf) msg))
         );
       }
+      ConnectTimings.succeeded(ctx.channel(), this.getClass());
       interceptedConnectPromise.trySuccess();
       ctx.pipeline().remove(this);
     } else {
