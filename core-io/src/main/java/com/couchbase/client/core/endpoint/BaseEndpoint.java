@@ -48,7 +48,6 @@ import com.couchbase.client.core.diagnostics.InternalEndpointDiagnostics;
 import com.couchbase.client.core.env.CoreEnvironment;
 import com.couchbase.client.core.env.IoConfig;
 import com.couchbase.client.core.env.SecurityConfig;
-import com.couchbase.client.core.error.BucketNotFoundException;
 import com.couchbase.client.core.error.SecurityException;
 import com.couchbase.client.core.io.netty.EventLoopGroupAndType;
 import com.couchbase.client.core.io.netty.PipelineErrorHandler;
@@ -535,30 +534,37 @@ public abstract class BaseEndpoint implements Endpoint {
   private void publishConnectFailed(EndpointContext endpointContext, ConnectAttempt attempt, RetryContext<Object> retryContext) {
     Throwable ex = retryContext.exception();
 
-    // We drop the severity for the BucketNotFoundException because it shows up when
-    // bootstrapping against MDS clusters and nodes with no kv service enabled on it
-    // that is bucket aware. If a bucket really does not exist we'll get an auth
-    // exception instead.
-    Event.Severity severity = ex instanceof BucketNotFoundException
-      ? Event.Severity.DEBUG
-      : Event.Severity.WARN;
-
     Duration duration = ex instanceof TimeoutException
       ? endpointContext.environment().timeoutConfig().connectTimeout()
       : attempt.elapsed();
+
+    // Before annotateConnectException, which hides a ConnectTimeoutException.
+    ConnectionFailure category = ConnectionFailure.categorize(ex);
 
     ex = trimNettyFromStackTrace(annotateConnectException(ex));
     lastConnectAttemptFailure = ex;
 
     Boolean targetInTopology = maybeDisconnectIfEndpointNoLongerInTopology(endpointContext, retryContext);
 
+    // We drop the severity for the BucketNotFoundException because it shows up when
+    // bootstrapping against MDS clusters and nodes with no kv service enabled on it
+    // that is bucket aware. If a bucket really does not exist we'll get an auth
+    // exception instead.
+    // Once the node has left the topology, failing to reach it is expected.
+    Event.Severity severity = category == ConnectionFailure.BUCKET_NOT_ON_NODE
+      ? Event.Severity.DEBUG
+      : Boolean.FALSE.equals(targetInTopology) ? Event.Severity.INFO : Event.Severity.WARN;
+
     endpointContext.environment().eventBus().publish(new EndpointConnectionFailedEvent(
       severity,
       duration,
-      endpointContext,
+      attempt.failedContext(endpointContext),
       retryContext.iteration(),
       ex,
-      targetInTopology
+      targetInTopology,
+      attempt.failedStage(),
+      category,
+      endpointContext.environment().securityConfig().tlsEnabled()
     ));
   }
 
