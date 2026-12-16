@@ -388,6 +388,7 @@ public abstract class BaseEndpoint implements Endpoint {
             protected void initChannel(final Channel ch) {
               ChannelPipeline pipeline = ch.pipeline();
               ch.attr(ChannelAttributes.CHANNEL_ID_KEY).set(getChannelId(ch, endpointContext));
+              pipeline.addFirst(attempt.tcpConnectedRecorder());
 
               SecurityConfig config = env.securityConfig();
               if (config.tlsEnabled()) {

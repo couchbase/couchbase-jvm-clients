@@ -254,6 +254,7 @@ public class SelectBucketHandler extends ChannelDuplexHandler {
 
   private void maybeComplete(ChannelHandlerContext ctx) {
     if (selectBucketSucceeded && getConfigCompleted && interceptedConnectPromise.trySuccess()) {
+      ConnectTimings.succeeded(ctx.channel(), this.getClass());
       ctx.pipeline().remove(this);
       ctx.fireChannelActive();
     }
