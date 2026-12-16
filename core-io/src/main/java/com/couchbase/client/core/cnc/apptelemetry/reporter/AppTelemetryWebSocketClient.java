@@ -47,9 +47,12 @@ import com.couchbase.client.core.util.HostAndPort;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static com.couchbase.client.core.logging.RedactableArgument.redactSystem;
@@ -81,15 +84,35 @@ class AppTelemetryWebSocketClient {
     this.collector = requireNonNull(collector);
   }
 
+  static class ConnectFailedException extends RuntimeException {
+    final URI remote;
+
+    ConnectFailedException(URI remote, Throwable cause) {
+      super(cause);
+      this.remote = requireNonNull(remote);
+    }
+  }
+
   /**
+   * @return why the connection closed, for logging
    * @throws InterruptedException if the thread was interrupted
+   * @throws ConnectFailedException if the connection or WebSocket handshake failed
    * @throws RuntimeException if the connection attempt failed for any other reason
    */
-  void connectAndWaitForClose(URI remote, Runnable doOnSuccessfulConnection) throws InterruptedException {
+  String connectAndWaitForClose(URI remote, Runnable doOnSuccessfulConnection) throws InterruptedException {
     Channel channel = null;
     try {
-      channel = newChannel(remote, doOnSuccessfulConnection);
+      CompletableFuture<Void> ready = new CompletableFuture<>();
+      AppTelemetryWebSocketHandler handler = newHandler(remote);
+      channel = newChannel(remote, handler, ready);
+      try {
+        ready.get();
+      } catch (ExecutionException e) {
+        throw new ConnectFailedException(remote, e.getCause());
+      }
+      doOnSuccessfulConnection.run();
       channel.closeFuture().sync();
+      return handler.closeReason();
     } finally {
       if (channel != null) channel.close();
     }
@@ -111,14 +134,11 @@ class AppTelemetryWebSocketClient {
     }
   }
 
-  private Channel newChannel(URI uri, Runnable doOnSuccessfulConnection) {
-    String host = uri.getHost();
-    int port = getPort(uri);
-
+  private AppTelemetryWebSocketHandler newHandler(URI uri) {
     HttpHeaders headers = new DefaultHttpHeaders();
     maybeAuthenticate(headers);
 
-    AppTelemetryWebSocketHandler handler = new AppTelemetryWebSocketHandler(
+    return new AppTelemetryWebSocketHandler(
       WebSocketClientHandshakerFactory.newHandshaker(
         uri,
         WebSocketVersion.V13,
@@ -128,6 +148,11 @@ class AppTelemetryWebSocketClient {
       ),
       collector
     );
+  }
+
+  private Channel newChannel(URI uri, AppTelemetryWebSocketHandler handler, CompletableFuture<Void> ready) {
+    String host = uri.getHost();
+    int port = getPort(uri);
 
     EventLoopGroupAndType group = coreContext.environment().ioEnvironment().managerEventLoopGroupAndType();
     int connectTimeoutMillis = (int) coreContext.environment().timeoutConfig().connectTimeout().toMillis();
@@ -155,20 +180,30 @@ class AppTelemetryWebSocketClient {
 
     connectFuture.addListener((ChannelFuture future) -> {
       if (future.isSuccess()) {
-        log.info("App telemetry connection established for remote: {}", redactSystem(uri));
+        log.debug("App telemetry connection established for remote: {}", redactSystem(uri));
         handler.handshakeFuture().addListener(((ChannelFuture f) -> {
           if (f.isSuccess()) {
-            log.info("WebSocket handshake successful for remote: {}", redactSystem(uri));
-            doOnSuccessfulConnection.run();
+            log.info("Connected to app telemetry endpoint {} (from {})",
+              redactSystem(uri),
+              isUserSpecifiedEndpoint() ? "appTelemetryEndpoint setting" : "cluster config"
+            );
+            ready.complete(null);
           } else {
-            log.warn("WebSocket handshake failed for remote: {}", redactSystem(uri));
+            log.debug("WebSocket handshake failed for remote: {}", redactSystem(uri));
+            ready.completeExceptionally(f.cause());
             connectFuture.channel().close();
           }
         }));
       } else {
-        log.warn("App telemetry connection failed for remote: {}", redactSystem(uri), future.cause());
+        log.debug("App telemetry connection failed for remote: {}", redactSystem(uri), future.cause());
+        ready.completeExceptionally(future.cause());
       }
     });
+
+    // In case the channel closes before the handshake completes. No-op if already completed.
+    connectFuture.channel().closeFuture().addListener(future ->
+      ready.completeExceptionally(new IOException("Connection closed before WebSocket handshake completed"))
+    );
 
     return connectFuture.channel();
   }

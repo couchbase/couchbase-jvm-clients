@@ -41,6 +41,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 
+import static com.couchbase.client.core.util.CbDurations.formatForLog;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Objects.requireNonNull;
 
@@ -51,6 +52,8 @@ class AppTelemetryWebSocketHandler extends SimpleChannelInboundHandler<Object> {
   private final WebSocketClientHandshaker handshaker;
   private final AppTelemetryCollector collector;
   private @Nullable ChannelPromise handshakePromise;
+  // Why the channel closed, for the Disconnected log line.  First reason wins.
+  private volatile @Nullable String closeReason;
 
   private static final int REQ_OPCODE_GET_TELEMETRY = 0;
 
@@ -63,6 +66,17 @@ class AppTelemetryWebSocketHandler extends SimpleChannelInboundHandler<Object> {
   ) {
     this.handshaker = requireNonNull(handshaker);
     this.collector = requireNonNull(collector);
+  }
+
+  String closeReason() {
+    String reason = closeReason;
+    return reason == null ? "connection closed" : reason;
+  }
+
+  private void setCloseReason(String reason) {
+    if (closeReason == null) {
+      closeReason = reason;
+    }
   }
 
   public ChannelFuture handshakeFuture() {
@@ -98,6 +112,7 @@ class AppTelemetryWebSocketHandler extends SimpleChannelInboundHandler<Object> {
       if (e.state() == IdleState.READER_IDLE) {
         Duration idleTimeout = Duration.ofMillis(ctx.pipeline().get(IdleStateHandler.class).getReaderIdleTimeInMillis());
         log.info("App telemetry WebSocket connection idle for more than {}; closing channel.", idleTimeout);
+        setCloseReason("no traffic from server for " + formatForLog(idleTimeout));
         ctx.close();
       } else if (e.state() == IdleState.WRITER_IDLE) {
         log.info("App telemetry WebSocket connection is idle; pinging server.");
@@ -120,7 +135,7 @@ class AppTelemetryWebSocketHandler extends SimpleChannelInboundHandler<Object> {
         handshakePromise().setSuccess();
 
       } catch (WebSocketHandshakeException e) {
-        log.warn("App telemetry WebSocket handshake failed", e);
+        log.debug("App telemetry WebSocket handshake failed", e);
         handshakePromise().setFailure(e);
       }
 
@@ -184,6 +199,8 @@ class AppTelemetryWebSocketHandler extends SimpleChannelInboundHandler<Object> {
     } else if (frame instanceof CloseWebSocketFrame) {
       CloseWebSocketFrame closeFrame = (CloseWebSocketFrame) frame;
       log.debug("App telemetry WebSocket client received close frame; code={} reason={}", closeFrame.statusCode(), closeFrame.reasonText());
+      String text = closeFrame.reasonText();
+      setCloseReason("closed by server (code " + closeFrame.statusCode() + (text == null || text.isEmpty() ? "" : ": " + text) + ")");
 
       // Don't ping during closing handshake.
       // Handshaker force-closes the channel if necessary.
@@ -197,13 +214,16 @@ class AppTelemetryWebSocketHandler extends SimpleChannelInboundHandler<Object> {
 
     } else {
       log.error("App telemetry WebSocket client received unexpected frame type: {}", frame.getClass());
+      setCloseReason("unexpected frame type " + frame.getClass().getSimpleName());
       ch.close();
     }
   }
 
   @Override
   public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-    log.warn("Closing app telemetry WebSocket channel due to unexpected exception.", cause);
+    // DEBUG as the reporter logs the error: as a connect-failed WARN before the handshake, else in the Disconnected INFO.
+    log.debug("Closing app telemetry WebSocket channel due to unexpected exception.", cause);
+    setCloseReason("error: " + (cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage()));
     handshakePromise().tryFailure(cause);
     ctx.close();
   }

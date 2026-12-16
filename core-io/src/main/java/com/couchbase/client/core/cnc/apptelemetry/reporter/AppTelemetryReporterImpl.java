@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static com.couchbase.client.core.logging.RedactableArgument.redactSystem;
 import static com.couchbase.client.core.util.CbCollections.setCopyOf;
+import static com.couchbase.client.core.util.CbDurations.formatForLog;
 import static java.util.Collections.emptySet;
 import static java.util.Objects.requireNonNull;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
@@ -55,6 +56,11 @@ public class AppTelemetryReporterImpl implements AppTelemetryReporter {
   private Set<URI> remotes = emptySet(); // guarded by "this"
   private @Nullable URI selectedRemote;
 
+  // For the Disconnected log line.  Only touched by the worker thread.
+  private @Nullable URI connectedRemote;
+  private long connectedAtNanos;
+  private volatile String interruptReason = "the reporter was interrupted";
+
   public AppTelemetryReporterImpl(
     CoreContext ctx,
     AppTelemetryCollector collector
@@ -69,9 +75,14 @@ public class AppTelemetryReporterImpl implements AppTelemetryReporter {
     // waiting for the connected host to leave the cluster, etc.
     this.thread = threadFactory.newThread((() -> {
       try {
+        // Set after a failed connection attempt, so the logged retry delay matches the actual one.
+        Duration nextDelay = null;
         while (!done) {
+          connectedRemote = null;
           try {
-            sleepForBackoff(connectionAttempt.getAndIncrement());
+            Duration delay = nextDelay != null ? nextDelay : backoffCalculator.delayForAttempt(connectionAttempt.getAndIncrement());
+            nextDelay = null;
+            sleepForBackoff(delay);
 
             URI remote = selectRemote();
             if (remote == null) {
@@ -79,12 +90,31 @@ public class AppTelemetryReporterImpl implements AppTelemetryReporter {
               throw new RuntimeException("unreachable");
             }
 
-            webSocketClient.connectAndWaitForClose(remote, this::resetBackoff);
-            log.info("App telemetry connection closed by peer; recalibrating!");
+            String closeReason = webSocketClient.connectAndWaitForClose(remote, () -> {
+              resetBackoff();
+              connectedRemote = remote;
+              connectedAtNanos = System.nanoTime();
+            });
+            nextDelay = backoffCalculator.delayForAttempt(connectionAttempt.getAndIncrement());
+            logDisconnected(closeReason, nextDelay);
+
+          } catch (AppTelemetryWebSocketClient.ConnectFailedException e) {
+            nextDelay = backoffCalculator.delayForAttempt(connectionAttempt.getAndIncrement());
+            log.warn("Failed to connect to app telemetry endpoint {}: {}; retrying in {}",
+              redactSystem(e.remote),
+              describe(e.getCause()),
+              formatForLog(nextDelay)
+            );
 
           } catch (InterruptedException e) {
             resetBackoff();
-            log.info("App telemetry reporter interrupted; recalibrating!");
+            if (connectedRemote != null) {
+              nextDelay = done ? null : backoffCalculator.delayForAttempt(connectionAttempt.getAndIncrement());
+              // With no remotes left, there's nothing to reconnect to.
+              logDisconnected(interruptReason, hasRemotes() ? nextDelay : null);
+            } else {
+              log.info("App telemetry reporter interrupted; recalibrating!");
+            }
 
           } catch (Exception e) {
             log.info("App telemetry connection failed; recalibrating!", e);
@@ -97,6 +127,20 @@ public class AppTelemetryReporterImpl implements AppTelemetryReporter {
     this.thread.start();
   }
 
+  private void logDisconnected(String reason, @Nullable Duration reconnectDelay) {
+    URI remote = connectedRemote;
+    connectedRemote = null;
+    if (remote == null) {
+      return; // handshake never succeeded; connect failures are logged elsewhere
+    }
+    log.info("Disconnected from app telemetry endpoint {} after {}: {}{}",
+      redactSystem(remote),
+      formatForLog(Duration.ofNanos(System.nanoTime() - connectedAtNanos)),
+      reason,
+      reconnectDelay == null ? "" : "; reconnecting in " + formatForLog(reconnectDelay)
+    );
+  }
+
   private void resetBackoff() {
     connectionAttempt.set(0);
   }
@@ -105,10 +149,17 @@ public class AppTelemetryReporterImpl implements AppTelemetryReporter {
     Thread.sleep(Long.MAX_VALUE);
   }
 
-  private void sleepForBackoff(long attempt) throws InterruptedException {
-    Duration delay = backoffCalculator.delayForAttempt(attempt);
-    log.debug("App telemetry reporter connection attempt {} sleeping for backoff: {}", attempt, delay);
+  private static void sleepForBackoff(Duration delay) throws InterruptedException {
+    log.debug("App telemetry reporter sleeping for backoff: {}", delay);
     MILLISECONDS.sleep(delay.toMillis());
+  }
+
+  private static String describe(Throwable t) {
+    return t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+  }
+
+  private synchronized boolean hasRemotes() {
+    return !remotes.isEmpty();
   }
 
   private synchronized @Nullable URI selectRemote() {
@@ -150,6 +201,7 @@ public class AppTelemetryReporterImpl implements AppTelemetryReporter {
 
   private void interruptWorker(String reason) {
     log.info("Interrupting the app telemetry reporter thread because {}", reason);
+    interruptReason = reason;
     thread.interrupt();
   }
 
