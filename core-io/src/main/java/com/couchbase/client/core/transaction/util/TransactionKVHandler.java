@@ -99,7 +99,7 @@ public class TransactionKVHandler {
                 request.context().logicallyComplete();
                 return response;
             }
-            throw response.errorIfNeeded(request);
+            throw failed(request, response.errorIfNeeded(request));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw handleBlockingException(span, request, e);
@@ -140,7 +140,7 @@ public class TransactionKVHandler {
                 request.context().logicallyComplete();
                 return response;
             }
-            throw keyValueStatusToException(request, response);
+            throw failed(request, keyValueStatusToException(request, response));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw handleBlockingException(span, request, e);
@@ -210,7 +210,7 @@ public class TransactionKVHandler {
                 return result;
             }
 
-            throw keyValueStatusToException(request, response);
+            throw failed(request, keyValueStatusToException(request, response));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw handleBlockingException(span, request, e);
@@ -317,7 +317,7 @@ public class TransactionKVHandler {
                 request.context().logicallyComplete();
                 return response;
             }
-            throw response.throwError(request, insertDocument);
+            throw failed(request, response.throwError(request, insertDocument));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw handleBlockingException(span, request, e);
@@ -326,6 +326,12 @@ public class TransactionKVHandler {
         } finally {
             span.finish();
         }
+    }
+
+    // Error statuses are thrown from inside the try, so the catch blocks don't complete the request.
+    private static RuntimeException failed(Request<?> request, RuntimeException err) {
+        request.context().logicallyComplete(err);
+        return err;
     }
 
     private static RuntimeException handleBlockingException(SpanWrapper span, @Nullable Request<?> request, Exception e) {

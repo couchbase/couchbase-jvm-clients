@@ -24,9 +24,13 @@ import com.couchbase.client.core.periodicstats.Window.ServiceOps;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.Iterator;
+import java.util.Map;
 import java.util.Queue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.LongAdder;
 
 // Records operations for one service.
 //
@@ -37,11 +41,15 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 // merges them.
 //
 // Nothing is lost or double counted, but an operation recorded while a harvest is running may land in either window.
+// One consequence: a window can have an error but no ops, so such windows must still be shown.
 //
 // Perf note: the PeriodicStats in general and particularly this class have been very thoroughly perf tested.
 // Please perf test to same level if making any changes here.
 @Stability.Internal
 final class ServiceOperationRecorder {
+  // Performance: tracking errors is intentionally outside PerThreadRecorders, as it keeps the logic simpler and is
+  // already about as cheap as possible.
+  private final ConcurrentHashMap<String, LongAdder> errors = new ConcurrentHashMap<>();
   private final boolean srvReported;
 
   // Every live PerThreadRecorder.  One outlives its thread until the next harvest, which collects what it recorded
@@ -57,6 +65,9 @@ final class ServiceOperationRecorder {
       return s;
     }
   };
+
+  // Only touched by harvest().
+  private final Map<String, Long> errorsHarvested = new HashMap<>();
 
   ServiceOperationRecorder(boolean recordServerLatency) {
     this.srvReported = recordServerLatency;
@@ -107,10 +118,25 @@ final class ServiceOperationRecorder {
     }
   }
 
+  // An error the user sees: see PeriodicStatsCollector.recordError.  Not hot: errors only.
+  void recordError(String errorName) {
+    errors.computeIfAbsent(errorName, k -> new LongAdder()).increment();
+  }
+
   // Havesting is done at the end of each subwindow.  Capture the metrics during this subwindow and reset
   // for the next.
   // Null if nothing happened since the last harvest.
   @Nullable ServiceOps harvest() {
+    Map<String, Long> errorsDelta = new HashMap<>();
+    errors.forEach((name, adder) -> {
+      long total = adder.sum();
+      Long previous = errorsHarvested.put(name, total);
+      long delta = total - (previous == null ? 0 : previous);
+      if (delta != 0) {
+        errorsDelta.put(name, delta);
+      }
+    });
+
     Merged client = new Merged();
     Merged server = new Merged();
     long opsDelta = 0;
@@ -135,10 +161,10 @@ final class ServiceOperationRecorder {
     LatencyData clientData = client.data(true);
     LatencyData serverData = srvReported ? server.data(false) : null;
 
-    if (opsDelta == 0 && clientData == null && serverData == null) {
+    if (opsDelta == 0 && errorsDelta.isEmpty() && clientData == null && serverData == null) {
       return null;
     }
-    return new ServiceOps(opsDelta, clientData, serverData);
+    return new ServiceOps(opsDelta, errorsDelta, clientData, serverData);
   }
 
   // One latency, merged over PerThreadRecorders at harvest.

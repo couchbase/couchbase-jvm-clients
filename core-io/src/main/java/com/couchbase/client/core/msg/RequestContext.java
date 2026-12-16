@@ -260,6 +260,10 @@ public class RequestContext extends CoreContext {
 
     endSpan(err);
 
+    if (err != null && periodicStats != null) {
+      periodicStats.recordError(request, err);
+    }
+
     if (!(core().coreResources().meter().isNoopMeter())) {
       long latency = logicalRequestLatency();
       if (latency > 0) {

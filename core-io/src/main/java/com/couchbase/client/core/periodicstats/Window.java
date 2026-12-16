@@ -30,6 +30,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -79,7 +81,7 @@ final class Window {
   PeriodicStatsSnapshot toSnapshot(List<String> breakdownReasons, List<PeriodicStatsSnapshot> subWindows) {
     Set<ServiceType> active = EnumSet.noneOf(ServiceType.class);
     ops.forEach((type, o) -> {
-      if (o.ops > 0) {
+      if (o.ops > 0 || !o.errors.isEmpty()) {
         active.add(type);
       }
     });
@@ -100,26 +102,33 @@ final class Window {
 
   static final class ServiceOps {
     final long ops;
+    // Unexpected errors only, by name.  Includes timeouts.
+    final Map<String, Long> errors;
     final @Nullable LatencyData client;
     final @Nullable LatencyData server;
 
     ServiceOps(
       long ops,
+      Map<String, Long> errors,
       @Nullable LatencyData client,
       @Nullable LatencyData server
     ) {
       this.ops = ops;
+      this.errors = Collections.unmodifiableMap(new HashMap<>(errors));
       this.client = client;
       this.server = server;
     }
 
     static ServiceOps merge(List<ServiceOps> list) {
       long ops = 0;
+      Map<String, Long> errors = new HashMap<>();
       for (ServiceOps o : list) {
         ops += o.ops;
+        o.errors.forEach((name, n) -> errors.merge(name, n, Long::sum));
       }
       return new ServiceOps(
         ops,
+        errors,
         LatencyData.merge(list, o -> o.client),
         LatencyData.merge(list, o -> o.server)
       );
@@ -129,9 +138,19 @@ final class Window {
   private static ServiceStats serviceStats(@Nullable ServiceOps o) {
     return new ServiceStats(
       o == null ? 0 : o.ops,
+      o == null ? Collections.emptyMap() : sortedByCount(o.errors),
       o == null || o.client == null ? null : o.client.toLatency(),
       o == null || o.server == null ? null : o.server.toLatency()
     );
+  }
+
+  // Most frequent first, then by name, so output is stable.
+  private static Map<String, Long> sortedByCount(Map<String, Long> counts) {
+    List<Map.Entry<String, Long>> sorted = new ArrayList<>(counts.entrySet());
+    sorted.sort(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()));
+    Map<String, Long> result = new LinkedHashMap<>();
+    sorted.forEach(e -> result.put(e.getKey(), e.getValue()));
+    return result;
   }
 
   static final class LatencyData {

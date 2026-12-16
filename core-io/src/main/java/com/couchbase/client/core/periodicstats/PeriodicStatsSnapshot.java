@@ -125,12 +125,14 @@ public final class PeriodicStatsSnapshot {
 
   public static final class ServiceStats {
     private final long ops;
+    private final Map<String, Long> errors;
     private final @Nullable Latency client;
     private final @Nullable Latency server;
 
-    // client: null if no ops.  server: null if none reported.
-    public ServiceStats(long ops, @Nullable Latency client, @Nullable Latency server) {
+    // errors: by error name (RFC name where one exists), unexpected errors only.  client: null if no ops.  server: null if none reported.
+    public ServiceStats(long ops, Map<String, Long> errors, @Nullable Latency client, @Nullable Latency server) {
       this.ops = ops;
+      this.errors = Collections.unmodifiableMap(new LinkedHashMap<>(errors));
       this.client = client;
       this.server = server;
     }
@@ -140,7 +142,15 @@ public final class PeriodicStatsSnapshot {
     }
 
     public boolean hasActivity() {
-      return ops > 0;
+      return ops > 0 || errorCount() > 0;
+    }
+
+    public long errorCount() {
+      return errors.values().stream().mapToLong(Long::longValue).sum();
+    }
+
+    public Map<String, Long> errors() {
+      return errors;
     }
 
     public @Nullable Latency client() {
@@ -154,6 +164,7 @@ public final class PeriodicStatsSnapshot {
     Map<String, Object> exportAsMap() {
       Map<String, Object> m = new LinkedHashMap<>();
       m.put("ops", ops);
+      m.put("errors", errors);
       putIfNotNull(m, "client_us", client == null ? null : client.exportAsMap());
       putIfNotNull(m, "server_us", server == null ? null : server.exportAsMap());
       return m;
