@@ -117,6 +117,7 @@ import org.slf4j.LoggerFactory;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 import reactor.util.annotation.Nullable;
 import reactor.util.retry.Retry;
 
@@ -133,6 +134,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -241,6 +243,30 @@ public class Core implements CoreCouchbaseOps, AutoCloseable {
    * Once shutdown, this will be set to true and as a result no further ops are allowed to go through.
    */
   private final AtomicBoolean shutdown = new AtomicBoolean(false);
+
+  /**
+   * Shuts down the core the first time something subscribes. Because of the {@code cache()}, all subscribers get
+   * the same result, and the shutdown continues even if they cancel or time out. Otherwise, a timeout could leave
+   * the configuration provider running, with nothing left to stop it.
+   */
+  private final Mono<Void> shutdownOnce = Mono.defer(this::doShutdown)
+    .subscribeOn(Schedulers.fromExecutor(Core::runInShutdownThread)) // because stopping transactions cleanup blocks
+    .cache();
+
+  /**
+   * Shuts down the core, and then the environment. For when the cluster owns the environment.
+   * <p>
+   * The environment waits for the core, because the core needs the environment's threads to disconnect the nodes.
+   * Because of the {@code cache()}, the environment is shut down even if the caller cancels or times out
+   * while the core is still shutting down.
+   */
+  private final Mono<Void> shutdownWithEnvironmentOnce = Mono.defer(this::doShutdownWithEnvironment)
+    .cache();
+
+  /**
+   * What's being shut down now, for the timeout message.
+   */
+  private volatile String currentShutdownStep = "first step";
 
   /**
    * Reference to the event bus on the environment.
@@ -395,7 +421,7 @@ public class Core implements CoreCouchbaseOps, AutoCloseable {
       watchdogInterval, watchdogInterval, TimeUnit.SECONDS
     );
 
-    this.transactionsCleanup = new CoreTransactionsCleanup(this, environment.transactionsConfig());
+    this.transactionsCleanup = createTransactionsCleanup();
     this.transactionsContext = new CoreTransactionsContext(this);
     context().environment().eventBus().publish(new TransactionsStartedEvent(environment.transactionsConfig().cleanupConfig().runLostAttemptsCleanupThread(),
             environment.transactionsConfig().cleanupConfig().runRegularAttemptsCleanupThread()));
@@ -409,6 +435,13 @@ public class Core implements CoreCouchbaseOps, AutoCloseable {
    */
   ConfigurationProvider createConfigurationProvider() {
     return new DefaultConfigurationProvider(this, connectionString);
+  }
+
+  /**
+   * Can be overridden in tests.
+   */
+  CoreTransactionsCleanup createTransactionsCleanup() {
+    return new CoreTransactionsCleanup(this, coreContext.environment().transactionsConfig());
   }
 
   /**
@@ -768,37 +801,115 @@ public class Core implements CoreCouchbaseOps, AutoCloseable {
     ));
   }
 
+  /**
+   * Shuts down this core, but not its environment.
+   *
+   * @see #shutdown(Duration, boolean)
+   */
   @Stability.Internal
   public Mono<Void> shutdown() {
-    return shutdown(coreContext.environment().timeoutConfig().disconnectTimeout());
+    return shutdown(coreContext.environment().timeoutConfig().disconnectTimeout(), false);
+  }
+
+  @Stability.Internal
+  @Override
+  public Mono<Void> shutdown(
+    Duration timeout,
+    boolean shutDownEnvironment
+  ) {
+    Mono<Void> sharedShutdown = shutDownEnvironment ? shutdownWithEnvironmentOnce : shutdownOnce;
+    // Not on the environment's scheduler, because it might already be disposed if this isn't the first call.
+    return sharedShutdown.timeout(timeout, Mono.error(() -> shutdownTimeoutException(timeout)));
+  }
+
+  private TimeoutException shutdownTimeoutException(Duration timeout) {
+    return new TimeoutException(
+      "The cluster did not disconnect within " + timeout + "." +
+        " Still waiting for the " + currentShutdownStep + "." +
+        " The disconnect will continue in the background."
+    );
   }
 
   /**
-   * Shuts down this core and all associated, owned resources.
+   * Runs the steps one after another. If a step fails, the later ones still run.
    */
-  @Stability.Internal
-  public Mono<Void> shutdown(final Duration timeout) {
-    return Mono.fromRunnable(appTelemetry::close)
-      .then(Mono.fromRunnable(() -> transactionsCleanup.shutdown(timeout)))
-      .then(Mono.defer(() -> {
-        NanoTimestamp start = NanoTimestamp.now();
-        if (shutdown.compareAndSet(false, true)) {
-          eventBus.publish(new ShutdownInitiatedEvent(coreContext));
-          invalidStateWatchdog.dispose();
+  private Mono<Void> doShutdown() {
+    // Transactions cleanup is optional, because other clients can finish it later. If the cluster isn't responding,
+    // leave enough time for the important steps, so the disconnect can still succeed.
+    //
+    // This is intentionally half of the configured timeout, even if the caller specified a different one. The shutdown
+    // runs only once, and each caller can have its own timeout. If a caller's timeout is too short for the cleanup,
+    // the caller stops waiting, and the shutdown continues in the background.
+    Duration transactionsCleanupTimeout = coreContext.environment().timeoutConfig().disconnectTimeout().dividedBy(2);
 
-          return Flux
-            .fromIterable(currentConfig.bucketNames())
-            .flatMap(this::closeBucket)
-            .then(configurationProvider.shutdown())
-            .then(configurationProcessor.awaitTermination())
-            .doOnTerminate(() -> {
-              CoreLimiter.decrement();
-              eventBus.publish(new ShutdownCompletedEvent(start.elapsed(), coreContext));
-            })
-            .then();
-        }
-        return Mono.empty();
-      })).timeout(timeout, coreContext.environment().scheduler());
+    NanoTimestamp start = NanoTimestamp.now();
+    eventBus.publish(new ShutdownInitiatedEvent(coreContext));
+
+    return Flux.concatDelayError(
+        shutdownStep("app telemetry", Mono.fromRunnable(appTelemetry::close)),
+        shutdownStep("transactions cleanup", Mono.fromRunnable(() -> transactionsCleanup.shutdown(transactionsCleanupTimeout))),
+
+        // Only now is it safe to reject new requests, because transactions cleanup sends some.
+        shutdownStep("invalid state watchdog", Mono.fromRunnable(() -> {
+          shutdown.set(true);
+          invalidStateWatchdog.dispose();
+        })),
+
+        shutdownStep("buckets", Flux.defer(() -> Flux.fromIterable(currentConfig.bucketNames()))
+          .concatMapDelayError(this::closeBucket)
+          .then()),
+        shutdownStep("configuration provider", configurationProvider.shutdown()),
+        shutdownStep("nodes", configurationProcessor.awaitTermination())
+      )
+      .then()
+      .doOnTerminate(() -> {
+        CoreLimiter.decrement();
+        eventBus.publish(new ShutdownCompletedEvent(start.elapsed(), coreContext));
+      });
+  }
+
+  private Mono<Void> doShutdownWithEnvironment() {
+    Duration limit = maxWaitForCoreShutdown();
+
+    Mono<Void> shutdownCore = shutdownOnce.timeout(limit, Mono.error(() -> {
+      // Log it, because the caller probably stopped waiting long ago.
+      logger.warn("The core did not shut down within {}; shutting down its environment anyway. Still waiting for the {}.", limit, currentShutdownStep);
+      return shutdownTimeoutException(limit);
+    }));
+
+    // The result is cached, so a timeout here would make every later call fail, even after the environment shuts down.
+    // Callers have their own timeouts, so use one that's longer than the environment's shutdown could reasonably take.
+    Duration environmentTimeout = Duration.ofDays(1);
+
+    return Flux.concatDelayError(
+      shutdownCore,
+      shutdownStep("environment", Mono.defer(() -> environment().shutdownReactive(environmentTimeout)))
+    ).then();
+  }
+
+  /**
+   * How long an owned environment waits for the core to shut down. After that, assume the core is stuck,
+   * and shut down the environment anyway. This doesn't stop the core's shutdown, which might still finish later.
+   * <p>
+   * Can be overridden in tests.
+   */
+  Duration maxWaitForCoreShutdown() {
+    return Duration.ofMinutes(10);
+  }
+
+  private Mono<Void> shutdownStep(String name, Mono<Void> action) {
+    return action
+      .doOnSubscribe(ignored -> currentShutdownStep = name)
+      .doOnError(t -> logger.error("Failed to shut down the cluster's {}.", name, t));
+  }
+
+  /**
+   * Uses a new thread, because the environment's threads might be blocked by application code.
+   */
+  private static void runInShutdownThread(Runnable task) {
+    Thread thread = new Thread(task, "cb-core-shutdown");
+    thread.setDaemon(true);
+    thread.start();
   }
 
   /**

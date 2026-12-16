@@ -20,7 +20,6 @@ import com.couchbase.client.core.Core;
 import com.couchbase.client.core.api.CoreCouchbaseOps;
 import com.couchbase.client.core.env.Authenticator;
 import com.couchbase.client.core.env.BuilderPropertySetter;
-import com.couchbase.client.core.env.CoreEnvironment;
 import com.couchbase.client.core.env.InvalidPropertyException;
 import com.couchbase.client.core.transaction.atr.ActiveTransactionRecordIds;
 import com.couchbase.client.core.transaction.config.CoreTransactionsCleanupConfig;
@@ -29,7 +28,6 @@ import com.couchbase.client.core.transaction.forwards.CoreTransactionsSupportedE
 import com.couchbase.client.core.util.ConnectionString;
 import com.couchbase.columnar.client.java.internal.Certificates;
 import com.couchbase.columnar.client.java.internal.ThreadSafe;
-import reactor.core.publisher.Mono;
 
 import javax.net.ssl.TrustManagerFactory;
 import java.io.Closeable;
@@ -38,7 +36,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import static com.couchbase.client.core.logging.RedactableArgument.redactUser;
@@ -80,11 +77,6 @@ public final class Cluster implements Closeable, Queryable {
   private final CoreCouchbaseOps couchbaseOps;
 
   final QueryExecutor queryExecutor;
-
-  /**
-   * Remembers whether {@link #disconnectInternal} was called.
-   */
-  private final AtomicBoolean disconnected = new AtomicBoolean();
 
   /**
    * Returns a new instance, with default options.
@@ -320,18 +312,7 @@ public final class Cluster implements Closeable, Queryable {
    */
   public void close() {
     Duration timeout = environment.timeoutConfig().disconnectTimeout();
-    disconnectInternal(disconnected, timeout, couchbaseOps, environment).block();
-  }
-
-  static Mono<Void> disconnectInternal(
-    final AtomicBoolean disconnected,
-    final Duration timeout,
-    final CoreCouchbaseOps couchbaseOps,
-    final CoreEnvironment environment
-  ) {
-    return couchbaseOps.shutdown(timeout)
-      .then(environment.shutdownReactive(timeout))
-      .then(Mono.fromRunnable(() -> disconnected.set(true)));
+    couchbaseOps.shutdown(timeout, true).block();
   }
 
   /**

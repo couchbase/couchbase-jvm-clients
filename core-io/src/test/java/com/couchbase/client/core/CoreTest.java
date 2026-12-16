@@ -24,12 +24,14 @@ import com.couchbase.client.core.config.ConfigurationProvider;
 import com.couchbase.client.core.env.Authenticator;
 import com.couchbase.client.core.env.CoreEnvironment;
 import com.couchbase.client.core.env.PasswordAuthenticator;
+import com.couchbase.client.core.env.TimeoutConfig;
 import com.couchbase.client.core.error.GlobalConfigNotFoundException;
 import com.couchbase.client.core.error.UnsupportedConfigMechanismException;
 import com.couchbase.client.core.node.Node;
 import com.couchbase.client.core.service.ServiceType;
 import com.couchbase.client.core.topology.ClusterTopologyWithBucket;
 import com.couchbase.client.core.topology.NodeIdentifier;
+import com.couchbase.client.core.transaction.cleanup.CoreTransactionsCleanup;
 import com.couchbase.client.core.util.ConnectionString;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -46,12 +48,20 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static com.couchbase.client.core.topology.TopologyTestUtils.nodeId;
 import static com.couchbase.client.core.topology.TopologyTestUtils.topologyParser;
 import static com.couchbase.client.core.util.CbCollections.mapOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -59,6 +69,7 @@ import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -466,6 +477,217 @@ class CoreTest {
         .addService(ServiceType.MANAGER, 9001, Optional.empty());
       verify(mock102, timeout(TIMEOUT).times(1))
         .addService(ServiceType.KV, 12002, Optional.of(oneNodeConfig.bucket().name()));
+    }
+  }
+
+  /**
+   * If the disconnect timeout expires, the configuration provider must still be shut down.
+   * Otherwise, its config loaders keep retrying forever.
+   */
+  @Test
+  void shutdownContinuesAfterTimeout() {
+    CountDownLatch finishCleanup = new CountDownLatch(1);
+    ConfigurationProvider configProvider = mockConfigProvider();
+    int initialInstances = CoreLimiter.numInstances();
+
+    Core core = coreWithCleanup(ENV, configProvider, timeout -> await(finishCleanup));
+
+    try {
+      // Twice, because the second call must wait too, instead of claiming the shutdown is done.
+      for (int i = 0; i < 2; i++) {
+        Throwable t = assertThrows(Exception.class, () -> core.shutdown(Duration.ofMillis(100), false).block()).getCause();
+        assertInstanceOf(TimeoutException.class, t);
+        assertTrue(t.getMessage().contains("did not disconnect within PT0.1S"), t.getMessage());
+      }
+    } finally {
+      finishCleanup.countDown();
+    }
+
+    core.shutdown(ONE_MINUTE, false).block();
+    verify(configProvider, times(1)).shutdown();
+    assertEquals(initialInstances, CoreLimiter.numInstances());
+  }
+
+  @Test
+  void shutdownContinuesAfterFailedStep() {
+    ConfigurationProvider configProvider = mockConfigProvider();
+    RuntimeException failure = new RuntimeException("oops");
+    Core core = coreWithCleanup(ENV, configProvider, timeout -> {
+      throw failure;
+    });
+
+    RuntimeException t = assertThrows(RuntimeException.class, () -> core.shutdown(ONE_MINUTE, false).block());
+    assertEquals(failure.getMessage(), t.getMessage());
+    assertTrue(configProvider.configs().then(Mono.just(true)).block(ONE_MINUTE), "config provider still running");
+  }
+
+  @Test
+  void transactionsCleanupLeavesTimeForOtherShutdownSteps() {
+    AtomicReference<Duration> cleanupTimeout = new AtomicReference<>();
+    Core core = coreWithCleanup(ENV, mockConfigProvider(), cleanupTimeout::set);
+
+    core.shutdown(ONE_MINUTE, false).block();
+    assertEquals(ENV.timeoutConfig().disconnectTimeout().dividedBy(2), cleanupTimeout.get());
+  }
+
+  /**
+   * Otherwise, the core can't use the environment's scheduler to disconnect the nodes.
+   */
+  @Test
+  void ownedEnvironmentWaitsForCoreEvenAfterTimeout() {
+    CountDownLatch finishCleanup = new CountDownLatch(1);
+    CoreEnvironment env = spy(CoreEnvironment.create());
+    Core core = coreWithCleanup(env, mockConfigProvider(), timeout -> await(finishCleanup));
+
+    try {
+      // Twice, because shutting down again must not shut down the environment early either.
+      for (int i = 0; i < 2; i++) {
+        Throwable t = assertThrows(Exception.class, () -> core.shutdown(Duration.ofMillis(100), true).block()).getCause();
+        assertInstanceOf(TimeoutException.class, t);
+        assertTrue(t.getMessage().contains("Still waiting for the transactions cleanup"), t.getMessage());
+      }
+      verify(env, never()).shutdownReactive(any());
+    } finally {
+      finishCleanup.countDown();
+    }
+
+    core.shutdown(ONE_MINUTE, true).block();
+    core.shutdown(ONE_MINUTE, true).block();
+    verify(env, times(1)).shutdownReactive(any());
+    assertTrue(env.scheduler().isDisposed());
+  }
+
+  @Test
+  void ownedEnvironmentShutsDownEvenIfCoreIsStuck() {
+    CountDownLatch finishCleanup = new CountDownLatch(1);
+    CoreEnvironment env = CoreEnvironment.create();
+    Core core = coreWithCleanup(env, mockConfigProvider(), timeout -> await(finishCleanup), Duration.ofMillis(100));
+
+    try {
+      Throwable t = assertThrows(Exception.class, () -> core.shutdown(ONE_MINUTE, true).block()).getCause();
+      assertInstanceOf(TimeoutException.class, t);
+      assertTrue(env.scheduler().isDisposed());
+    } finally {
+      finishCleanup.countDown();
+    }
+  }
+
+  /**
+   * The result is cached, so the environment's timeout must not be part of it.
+   */
+  @Test
+  void onlyCallerTimeoutAppliesToOwnedEnvironment() {
+    CoreEnvironment env = CoreEnvironment.builder()
+      .timeoutConfig(TimeoutConfig.disconnectTimeout(Duration.ofMillis(100)))
+      .build();
+    Core core = coreWithCleanup(env, mockConfigProvider(), timeout -> {
+    });
+
+    CountDownLatch unblock = new CountDownLatch(1);
+    env.ioEnvironment().queryEventLoopGroup().get().execute(() -> await(unblock));
+
+    try {
+      // Longer than the environment's disconnect timeout
+      Throwable t = assertThrows(Exception.class, () -> core.shutdown(Duration.ofSeconds(1), true).block()).getCause();
+      assertInstanceOf(TimeoutException.class, t);
+      assertTrue(t.getMessage().contains("did not disconnect within PT1S. Still waiting for the environment"), t.getMessage());
+    } finally {
+      unblock.countDown();
+    }
+
+    core.shutdown(ONE_MINUTE, true).block();
+    assertTrue(env.scheduler().isDisposed());
+  }
+
+  @Test
+  void shutdownDoesNotShutDownExternalEnvironment() {
+    Core core = coreWithCleanup(ENV, mockConfigProvider(), timeout -> {
+    });
+    core.shutdown(ONE_MINUTE, false).block();
+    assertFalse(ENV.scheduler().isDisposed());
+  }
+
+  /**
+   * Happens if the user shuts down an external environment after the disconnect times out.
+   */
+  @Test
+  void shutdownCompletesEvenIfEnvironmentShutsDownFirst() {
+    CountDownLatch finishCleanup = new CountDownLatch(1);
+    CoreEnvironment env = CoreEnvironment.create();
+    ConfigurationProvider configProvider = mockConfigProvider();
+    int initialInstances = CoreLimiter.numInstances();
+    Core core = coreWithCleanup(env, configProvider, timeout -> await(finishCleanup));
+
+    try {
+      assertThrows(Exception.class, () -> core.shutdown(Duration.ofMillis(100), false).block());
+      env.shutdown(ONE_MINUTE);
+    } finally {
+      finishCleanup.countDown();
+    }
+
+    try {
+      core.shutdown(Duration.ofSeconds(10), false).block();
+    } finally {
+      verify(configProvider, times(1)).shutdown();
+      assertEquals(initialInstances, CoreLimiter.numInstances());
+    }
+  }
+
+  private static final Duration ONE_MINUTE = Duration.ofMinutes(1);
+
+  private static ConfigurationProvider mockConfigProvider() {
+    Sinks.Many<ClusterConfig> configs = Sinks.many().replay().all();
+    ConfigurationProvider configProvider = mock(ConfigurationProvider.class);
+    when(configProvider.configs()).thenReturn(configs.asFlux());
+    when(configProvider.config()).thenReturn(new ClusterConfig());
+    // Lazy, like the real provider: does nothing unless the returned Mono is subscribed.
+    when(configProvider.shutdown()).thenReturn(Mono.fromRunnable(configs::tryEmitComplete));
+    return configProvider;
+  }
+
+  private static Core coreWithCleanup(
+    CoreEnvironment env,
+    ConfigurationProvider configProvider,
+    Consumer<Duration> onCleanupShutdown
+  ) {
+    return coreWithCleanup(env, configProvider, onCleanupShutdown, ONE_MINUTE);
+  }
+
+  private static Core coreWithCleanup(
+    CoreEnvironment env,
+    ConfigurationProvider configProvider,
+    Consumer<Duration> onCleanupShutdown,
+    Duration maxWaitForCoreShutdown
+  ) {
+    return new Core(env, AUTHENTICATOR, CONNECTION_STRING) {
+      @Override
+      ConfigurationProvider createConfigurationProvider() {
+        return configProvider;
+      }
+
+      @Override
+      CoreTransactionsCleanup createTransactionsCleanup() {
+        return new CoreTransactionsCleanup(this, env.transactionsConfig()) {
+          @Override
+          public void shutdown(Duration timeout) {
+            super.shutdown(timeout);
+            onCleanupShutdown.accept(timeout);
+          }
+        };
+      }
+
+      @Override
+      Duration maxWaitForCoreShutdown() {
+        return maxWaitForCoreShutdown;
+      }
+    };
+  }
+
+  private static void await(CountDownLatch latch) {
+    try {
+      latch.await();
+    } catch (InterruptedException e) {
+      throw new RuntimeException(e);
     }
   }
 

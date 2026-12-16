@@ -430,7 +430,8 @@ public class ReactiveCluster {
    * If a custom {@link ClusterEnvironment} has been passed in during connect, it is <strong>VERY</strong> important to
    * shut it down after calling this method. This will prevent any in-flight tasks to be stopped prematurely.
    *
-   * @param timeout overriding the default disconnect timeout if needed.
+   * @param timeout how long to wait for the disconnect to complete. If it takes longer,
+   * the disconnect continues in the background.
    */
   public Mono<Void> disconnect(final Duration timeout) {
     return reactor.publishOnUserScheduler(asyncCluster.disconnectInternal(timeout));

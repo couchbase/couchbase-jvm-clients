@@ -399,7 +399,14 @@ class ClusterEnvironment(private[scala] val builder: ClusterEnvironment.Builder)
     */
   def shutdown(timeout: Duration = coreEnv.timeoutConfig.disconnectTimeout): Unit = {
     if (!threadPool.isShutdown) {
-      coreEnv.shutdown(timeout)
+      try coreEnv.shutdown(timeout)
+      finally shutdownThreadPool(timeout)
+    }
+  }
+
+  /** Shuts down the parts of the environment that aren't in the `CoreEnvironment`. */
+  private[scala] def shutdownThreadPool(timeout: Duration): Unit = {
+    if (!threadPool.isShutdown) {
       threadPool.shutdownNow()
       threadPool.awaitTermination(timeout.toMillis, TimeUnit.MILLISECONDS)
       defaultScheduler.dispose()

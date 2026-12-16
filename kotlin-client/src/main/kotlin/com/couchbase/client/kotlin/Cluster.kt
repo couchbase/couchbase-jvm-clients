@@ -750,14 +750,14 @@ public class Cluster internal constructor(
      *
      * Call this method when your application is ready to shut down
      * or when you are done using the cluster.
+     *
+     * @param timeout how long to wait for the disconnect to complete. If it takes longer,
+     * the disconnect continues in the background.
      */
     public suspend fun disconnect(
         timeout: Duration = env.timeoutConfig().disconnectTimeout().toKotlinDuration(),
     ) {
-        couchbaseOps.shutdown(timeout.toJavaDuration()).await()
-        if (ownsEnvironment) {
-            env.shutdownSuspend(timeout)
-        }
+        couchbaseOps.shutdown(timeout.toJavaDuration(), ownsEnvironment).await()
     }
 
     public companion object {

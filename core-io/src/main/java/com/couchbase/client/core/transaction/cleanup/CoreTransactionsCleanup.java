@@ -23,7 +23,7 @@ import com.couchbase.client.core.cnc.events.transaction.TransactionCleanupAttemp
 import com.couchbase.client.core.error.transaction.internal.ThreadStopRequestedException;
 import com.couchbase.client.core.io.CollectionIdentifier;
 import com.couchbase.client.core.transaction.config.CoreTransactionsConfig;
-import com.couchbase.client.core.transaction.util.BlockingRetryHandler;
+import com.couchbase.client.core.util.Deadline;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.util.annotation.Nullable;
@@ -100,6 +100,8 @@ public class CoreTransactionsCleanup {
     }
 
     void stopBackgroundProcesses(Duration timeout) {
+        // One deadline for every step, so the whole stop takes about `timeout` instead of a multiple of it.
+        Deadline deadline = Deadline.of(timeout);
         stop = true;
         if (regularCleanupThread != null) {
             regularCleanupThread.interrupt();
@@ -107,7 +109,7 @@ public class CoreTransactionsCleanup {
 
         LOGGER.info("Waiting for {} regular background threads to exit", stopLatch.getCount());
         try {
-            if (!stopLatch.await(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+            if (!stopLatch.await(deadline.remaining().orElse(Duration.ZERO).toMillis(), TimeUnit.MILLISECONDS)) {
                 LOGGER.info("Background threads did not stop in expected time {}", timeout);
             }
         } catch (InterruptedException e) {
@@ -116,7 +118,7 @@ public class CoreTransactionsCleanup {
         }
 
         if (lostCleanup != null) {
-            lostCleanup.shutdown(timeout);
+            lostCleanup.shutdown(deadline);
         }
 
         LOGGER.info("Background threads have exitted");

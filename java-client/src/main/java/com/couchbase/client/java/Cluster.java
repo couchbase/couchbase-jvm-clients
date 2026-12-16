@@ -651,7 +651,8 @@ public class Cluster implements Closeable {
    * If a custom {@link ClusterEnvironment} has been passed in during connect, it is <strong>VERY</strong> important to
    * shut it down after calling this method. This will prevent any in-flight tasks to be stopped prematurely.
    *
-   * @param timeout allows to override the default disconnect duration.
+   * @param timeout how long to wait for the disconnect to complete. If it takes longer,
+   * the disconnect continues in the background.
    */
   public void disconnect(final Duration timeout) {
     block(asyncCluster.disconnect(timeout));

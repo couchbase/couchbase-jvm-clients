@@ -323,7 +323,8 @@ class ReactiveCluster(val async: AsyncCluster) {
     *
     * This should be called before application exit.
     *
-    * @param timeout how long the disconnect is allowed to take; defaults to `disconnectTimeout` on the environment
+    * @param timeout how long to wait for the disconnect to complete; defaults to `disconnectTimeout` on the environment.
+    *                If it takes longer, the disconnect continues in the background.
     */
   def disconnect(timeout: Duration = env.timeoutConfig.disconnectTimeout()): SMono[Unit] = {
     // Take care not to use the implicit ExecutionContext `ec`, which is based on an executor that's about to be destroyed

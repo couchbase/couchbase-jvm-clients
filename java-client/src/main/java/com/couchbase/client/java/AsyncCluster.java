@@ -34,7 +34,6 @@ import com.couchbase.client.core.diagnostics.HealthPinger;
 import com.couchbase.client.core.diagnostics.PingResult;
 import com.couchbase.client.core.env.Authenticator;
 import com.couchbase.client.core.env.ConnectionStringPropertyLoader;
-import com.couchbase.client.core.env.CoreEnvironment;
 import com.couchbase.client.core.env.OwnedOrExternal;
 import com.couchbase.client.core.env.PasswordAuthenticator;
 import com.couchbase.client.core.env.SeedNode;
@@ -546,7 +545,8 @@ public class AsyncCluster {
    * If a custom {@link ClusterEnvironment} has been passed in during connect, it is <strong>VERY</strong> important to
    * shut it down after calling this method. This will prevent any in-flight tasks to be stopped prematurely.
    *
-   * @param timeout overriding the default disconnect timeout if needed.
+   * @param timeout how long to wait for the disconnect to complete. If it takes longer,
+   * the disconnect continues in the background.
    */
   public CompletableFuture<Void> disconnect(final Duration timeout) {
     return disconnectInternal(timeout).toFuture();
@@ -568,7 +568,6 @@ public class AsyncCluster {
       disconnected,
       timeout,
       couchbaseOps,
-      environment.get(),
       environment.isOwned()
     );
   }
@@ -583,12 +582,12 @@ public class AsyncCluster {
     final AtomicBoolean disconnected,
     final Duration timeout,
     final CoreCouchbaseOps couchbaseOps,
-    final CoreEnvironment environment,
     final boolean ownsEnvironment
-    ) {
-    return couchbaseOps.shutdown(timeout)
-      .then(ownsEnvironment ? environment.shutdownReactive(timeout) : Mono.empty())
-      .then(Mono.fromRunnable(() -> disconnected.set(true)));
+  ) {
+    return couchbaseOps.shutdown(timeout, ownsEnvironment)
+      // As soon as the disconnect starts, because it continues even if the caller cancels.
+      // After that, there's nothing left for the cleaner to do.
+      .doOnSubscribe(ignored -> disconnected.set(true));
   }
 
   /**
