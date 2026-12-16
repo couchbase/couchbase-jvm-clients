@@ -39,6 +39,7 @@ import java.net.URI;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -47,6 +48,8 @@ import static java.util.Objects.requireNonNull;
 
 @Stability.Internal
 public class AppTelemetry implements Closeable {
+  private static final Logger log = LoggerFactory.getLogger(AppTelemetry.class);
+
   public final AppTelemetryCollector collector;
   public final AppTelemetryReporter reporter;
 
@@ -59,6 +62,7 @@ public class AppTelemetry implements Closeable {
     CoreEnvironment env = ctx.environment();
 
     if (env.appTelemetryDisabled()) {
+      log.info("App telemetry is off: disabled by the user");
       return new AppTelemetry(
         AppTelemetryCollector.NOOP,
         AppTelemetryReporter.NOOP
@@ -91,7 +95,16 @@ public class AppTelemetry implements Closeable {
     boolean tls,
     ConfigurationProvider configurationProvider
   ) {
+    AtomicBoolean seenFirstConfig = new AtomicBoolean();
     return configurationProvider.configs()
+      .doOnNext(config -> {
+        // Skip the empty placeholder config the provider emits before any real config arrives.
+        if (allTopologies(config).findAny().isPresent()
+          && seenFirstConfig.compareAndSet(false, true)
+          && allNodes(config).noneMatch(node -> node.appTelemetryPath() != null)) {
+          log.info("App telemetry is off: the cluster does not advertise a telemetry endpoint");
+        }
+      })
       .map(clusterconfig -> allNodes(clusterconfig)
         .map(node -> {
           String path = node.appTelemetryPath();
