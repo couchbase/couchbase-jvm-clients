@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.util.Set;
 
 import static com.couchbase.client.core.CoreProtostellar.DEFAULT_PROTOSTELLAR_TLS_PORT;
+import static com.couchbase.client.core.env.OwnedOrExternal.external;
 import static com.couchbase.client.core.util.CbCollections.setOf;
 import static com.couchbase.client.core.util.ConnectionStringUtil.asConnectionString;
 import static java.util.Objects.requireNonNull;
@@ -56,7 +57,7 @@ public class ProtostellarTestEnvironment implements AutoCloseable {
     Set<SeedNode> seedNodes = setOf(SeedNode.create(hostname).withProtostellarPort(port));
 
     CoreProtostellar core = new CoreProtostellar(
-      env,
+      external(env),
       PasswordAuthenticator.create(config.adminUsername(), config.adminPassword()),
       asConnectionString(seedNodes)
     );
@@ -71,6 +72,6 @@ public class ProtostellarTestEnvironment implements AutoCloseable {
   @Override
   public void close() {
     core.context().environment().close();
-    core.shutdown(Duration.ofSeconds(30), false);
+    core.shutdown(Duration.ofSeconds(30));
   }
 }

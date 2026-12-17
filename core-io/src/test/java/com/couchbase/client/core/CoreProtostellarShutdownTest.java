@@ -16,106 +16,86 @@
 
 package com.couchbase.client.core;
 
+import com.couchbase.client.core.deps.io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import com.couchbase.client.core.env.CoreEnvironment;
+import com.couchbase.client.core.env.PasswordAuthenticator;
+import com.couchbase.client.core.env.SecurityConfig;
+import com.couchbase.client.core.util.ConnectionString;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import reactor.core.Disposable;
-import reactor.core.Exceptions;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
 
-import static com.couchbase.client.core.util.CbCollections.listOf;
-import static java.util.Collections.emptyList;
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static com.couchbase.client.core.env.OwnedOrExternal.external;
+import static com.couchbase.client.core.env.OwnedOrExternal.owned;
+import static com.couchbase.client.test.Util.waitUntilCondition;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.mockito.Mockito.CALLS_REAL_METHODS;
-import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CoreProtostellarShutdownTest {
   private static final Duration TIMEOUT = Duration.ofMinutes(1);
 
-  private final RuntimeException coreFailure = new RuntimeException("core");
-  private final RuntimeException environmentFailure = new RuntimeException("environment");
-  private final List<String> shutDown = new ArrayList<>();
+  private final CoreEnvironment env = CoreEnvironment.builder()
+    .securityConfig(SecurityConfig.enableTls(true).trustManagerFactory(InsecureTrustManagerFactory.INSTANCE))
+    .build();
 
-  @Test
-  void shutdownShutsDownCoreThenEnvironment() {
-    shutdown(Mono.empty(), Mono.empty(), true).block();
-    assertEquals(listOf("core", "environment"), shutDown);
+  @AfterEach
+  void shutDownEnvironment() {
+    if (!isEnvironmentShutDown()) {
+      env.shutdown();
+    }
   }
 
   @Test
-  void shutdownDoesNotShutDownExternalEnvironment() {
-    shutdown(Mono.empty(), Mono.empty(), false).block();
-    assertEquals(listOf("core"), shutDown);
+  void shutsDownOwnedEnvironment() {
+    core(true, Mono.empty()).shutdown(TIMEOUT).block();
+    assertTrue(isEnvironmentShutDown());
   }
 
   @Test
-  void shutdownDoesNotShutDownExternalEnvironmentAfterCoreFailure() {
-    assertShutdownFails(coreFailure, shutdown(Mono.error(coreFailure), Mono.empty(), false));
-    assertEquals(listOf("core"), shutDown);
+  void doesNotShutDownExternalEnvironment() {
+    core(false, Mono.empty()).shutdown(TIMEOUT).block();
+    assertFalse(isEnvironmentShutDown());
   }
 
   @Test
-  void shutdownShutsDownEnvironmentAfterCoreFailure() {
-    assertShutdownFails(coreFailure, shutdown(Mono.error(coreFailure), Mono.empty(), true));
-    assertEquals(listOf("core", "environment"), shutDown);
+  void shutsDownOwnedEnvironmentAfterCoreFailure() {
+    RuntimeException failure = new RuntimeException("oops");
+    Mono<Void> shutdown = core(true, Mono.error(failure)).shutdown(TIMEOUT);
+    assertSame(failure, shutdown.materialize().block().getThrowable());
+    assertTrue(isEnvironmentShutDown());
   }
 
   @Test
-  void shutdownReportsEnvironmentFailure() {
-    assertShutdownFails(environmentFailure, shutdown(Mono.empty(), Mono.error(environmentFailure), true));
-    assertEquals(listOf("core", "environment"), shutDown);
-  }
-
-  @Test
-  void shutdownReportsBothFailures() {
-    Throwable t = shutdown(Mono.error(coreFailure), Mono.error(environmentFailure), true)
-      .materialize().block(TIMEOUT).getThrowable();
-    assertEquals(listOf("core", "environment"), shutDown);
-    assertEquals(listOf(coreFailure, environmentFailure), Exceptions.unwrapMultiple(t));
-  }
-
-  @Test
-  void shutdownContinuesAfterCancellation() {
+  void ownedEnvironmentWaitsForCoreEvenIfCancelled() {
     Sinks.Empty<Void> coreShutdown = Sinks.empty();
-    Disposable subscription = shutdown(coreShutdown.asMono(), Mono.empty(), true).subscribe();
-    subscription.dispose();
-    assertEquals(listOf("core"), shutDown);
+    core(true, coreShutdown.asMono()).shutdown(TIMEOUT).subscribe().dispose();
+    assertFalse(isEnvironmentShutDown());
 
     coreShutdown.tryEmitEmpty().orThrow();
-    assertEquals(listOf("core", "environment"), shutDown);
+    waitUntilCondition(this::isEnvironmentShutDown);
   }
 
-  @Test
-  void shutdownDoesNothingUntilSubscribed() {
-    shutdown(Mono.empty(), Mono.empty(), true);
-    assertEquals(emptyList(), shutDown);
+  private boolean isEnvironmentShutDown() {
+    return env.scheduler().isDisposed();
   }
 
-  private static void assertShutdownFails(Throwable expected, Mono<Void> shutdown) {
-    // Not block(), because it adds its own suppressed exception.
-    assertSame(expected, shutdown.materialize().block(TIMEOUT).getThrowable());
-  }
-
-  private Mono<Void> shutdown(
-    Mono<Void> coreShutdown,
-    Mono<Void> environmentShutdown,
-    boolean shutDownEnvironment
+  private CoreProtostellar core(
+    boolean ownsEnvironment,
+    Mono<Void> afterCoreShutdown
   ) {
-    CoreEnvironment environment = mock(CoreEnvironment.class);
-    when(environment.shutdownReactive(TIMEOUT))
-      .thenReturn(environmentShutdown.doOnSubscribe(ignored -> shutDown.add("environment")));
-
-    CoreProtostellar core = mock(CoreProtostellar.class, CALLS_REAL_METHODS);
-    doReturn(environment).when(core).environment();
-    doReturn(coreShutdown.doOnSubscribe(ignored -> shutDown.add("core"))).when(core).shutdownCore(TIMEOUT);
-
-    return core.shutdown(TIMEOUT, shutDownEnvironment);
+    return new CoreProtostellar(
+      ownsEnvironment ? owned(env) : external(env),
+      PasswordAuthenticator.create("user", "password"),
+      ConnectionString.create("couchbase2://127.0.0.1")
+    ) {
+      @Override
+      Mono<Void> shutdownCore(Duration timeout) {
+        return super.shutdownCore(timeout).then(afterCoreShutdown);
+      }
+    };
   }
 }

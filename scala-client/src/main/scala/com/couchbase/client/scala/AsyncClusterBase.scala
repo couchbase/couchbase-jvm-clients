@@ -18,6 +18,7 @@ package com.couchbase.client.scala
 import com.couchbase.client.core.Core
 import com.couchbase.client.core.api.CoreCouchbaseOps
 import com.couchbase.client.core.env.Authenticator
+import com.couchbase.client.core.env.OwnedOrExternal
 import com.couchbase.client.core.protostellar.CoreProtostellarUtil
 import com.couchbase.client.core.transaction.CoreTransactionsReactive
 import com.couchbase.client.scala.env.ClusterEnvironment
@@ -53,7 +54,13 @@ trait AsyncClusterBase { this: AsyncCluster =>
   val env: ClusterEnvironment = environment
 
   private[scala] val couchbaseOps =
-    try CoreCouchbaseOps.create(environment.coreEnv, initialAuthenticator, connectionString)
+    try
+      CoreCouchbaseOps.create(
+        if (environment.owned) OwnedOrExternal.owned(environment.coreEnv)
+        else OwnedOrExternal.external(environment.coreEnv),
+        initialAuthenticator,
+        connectionString
+      )
     catch {
       case NonFatal(t) =>
         // Nobody else can shut down an environment the SDK created, so do it here.
@@ -117,7 +124,7 @@ trait AsyncClusterBase { this: AsyncCluster =>
       timeout: Duration = javaDurationToScala(env.timeoutConfig.disconnectTimeout())
   ): Future[Unit] = {
     FutureConversions
-      .javaMonoToScalaFuture(couchbaseOps.shutdown(scalaDurationToJava(timeout), env.owned))
+      .javaMonoToScalaFuture(couchbaseOps.shutdown(scalaDurationToJava(timeout)))
       .map(_ => ())(ExecutionContext.global)
       // Even if the disconnect failed. Explicitly put this on the global threadpool, otherwise it will execute on
       // the threadpool we are shutting down due to the implicit `ec` in scope.

@@ -28,6 +28,8 @@ import com.couchbase.client.core.env.Authenticator
 import com.couchbase.client.core.env.CertificateAuthenticator
 import com.couchbase.client.core.env.ConnectionStringPropertyLoader
 import com.couchbase.client.core.env.JwtAuthenticator
+import com.couchbase.client.core.env.OwnedOrExternal.external
+import com.couchbase.client.core.env.OwnedOrExternal.owned
 import com.couchbase.client.core.env.PasswordAuthenticator
 import com.couchbase.client.core.error.FeatureNotAvailableException
 import com.couchbase.client.core.error.UnambiguousTimeoutException
@@ -120,11 +122,15 @@ import kotlin.time.toKotlinDuration
  */
 public class Cluster internal constructor(
     internal val env: ClusterEnvironment,
-    private val ownsEnvironment: Boolean,
+    ownsEnvironment: Boolean,
     initialAuthenticator: Authenticator,
     connectionString: ConnectionString,
 ) {
-    private val couchbaseOps = CoreCouchbaseOps.create(env, initialAuthenticator, connectionString)
+    private val couchbaseOps = CoreCouchbaseOps.create(
+        if (ownsEnvironment) owned(env) else external(env),
+        initialAuthenticator,
+        connectionString,
+    )
     private val searchOps = couchbaseOps.searchOps(null)
 
     /**
@@ -757,7 +763,7 @@ public class Cluster internal constructor(
     public suspend fun disconnect(
         timeout: Duration = env.timeoutConfig().disconnectTimeout().toKotlinDuration(),
     ) {
-        couchbaseOps.shutdown(timeout.toJavaDuration(), ownsEnvironment).await()
+        couchbaseOps.shutdown(timeout.toJavaDuration()).await()
     }
 
     public companion object {

@@ -40,6 +40,7 @@ import com.couchbase.client.core.endpoint.ProtostellarPool;
 import com.couchbase.client.core.env.Authenticator;
 import com.couchbase.client.core.env.CoreEnvironment;
 import com.couchbase.client.core.env.DelegatingAuthenticator;
+import com.couchbase.client.core.env.OwnedOrExternal;
 import com.couchbase.client.core.error.InvalidArgumentException;
 import com.couchbase.client.core.json.Mapper;
 import com.couchbase.client.core.manager.CoreBucketManagerOps;
@@ -85,12 +86,16 @@ public class CoreProtostellar implements CoreCouchbaseOps {
   private final ProtostellarPool pool;
   private final ProtostellarContext ctx;
   private final DelegatingAuthenticator authenticator;
+  private final boolean ownsEnvironment;
 
   public CoreProtostellar(
-    final CoreEnvironment env,
+    final OwnedOrExternal<? extends CoreEnvironment> environment,
     final Authenticator initialAuthenticator,
     final ConnectionString connectionString
   ) {
+    this.ownsEnvironment = environment.isOwned();
+    CoreEnvironment env = environment.get();
+
     this.authenticator = DelegatingAuthenticator.create(
       env.securityConfig().tlsEnabled(),
       initialAuthenticator
@@ -162,17 +167,14 @@ public class CoreProtostellar implements CoreCouchbaseOps {
    * {@inheritDoc}
    *
    * @param timeout applies separately to the core and the environment. If it expires while waiting for the core,
-   * there's no error; the environment is shut down next, if requested.
+   * there's no error; the environment is shut down next, if owned.
    */
   @Override
-  public Mono<Void> shutdown(
-    Duration timeout,
-    boolean shutDownEnvironment
-  ) {
+  public Mono<Void> shutdown(final Duration timeout) {
     // Doesn't need to wait in the background, because shutdownCore() blocks until the core is done or the timeout expires.
     return Flux.concatDelayError(
       shutdownCore(timeout),
-      Mono.defer(() -> shutDownEnvironment ? environment().shutdownReactive(timeout) : Mono.empty())
+      Mono.defer(() -> ownsEnvironment ? environment().shutdownReactive(timeout) : Mono.empty())
     ).then().cache(); // so it continues even if the subscriber cancels
   }
 

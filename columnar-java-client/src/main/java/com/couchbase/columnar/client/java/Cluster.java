@@ -38,6 +38,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 
+import static com.couchbase.client.core.env.OwnedOrExternal.owned;
 import static com.couchbase.client.core.logging.RedactableArgument.redactUser;
 import static com.couchbase.client.core.transaction.config.CoreTransactionsCleanupConfig.DEFAULT_TRANSACTION_CLEANUP_WINDOW;
 import static com.couchbase.client.core.transaction.config.CoreTransactionsConfig.DEFAULT_TRANSACTION_DURABILITY_LEVEL;
@@ -299,7 +300,7 @@ public final class Cluster implements Closeable, Queryable {
     Environment environment
   ) {
     this.environment = requireNonNull(environment);
-    this.couchbaseOps = CoreCouchbaseOps.create(environment, authenticator, connectionString);
+    this.couchbaseOps = CoreCouchbaseOps.create(owned(environment), authenticator, connectionString);
 
     Core core = couchbaseOps.asCore();
     core.initGlobalConfig();
@@ -312,7 +313,7 @@ public final class Cluster implements Closeable, Queryable {
    */
   public void close() {
     Duration timeout = environment.timeoutConfig().disconnectTimeout();
-    couchbaseOps.shutdown(timeout, true).block();
+    couchbaseOps.shutdown(timeout).block();
   }
 
   /**
