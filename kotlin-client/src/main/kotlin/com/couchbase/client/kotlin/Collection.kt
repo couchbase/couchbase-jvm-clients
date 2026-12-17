@@ -245,7 +245,7 @@ public class Collection internal constructor(
         consistency: KvScanConsistency = KvScanConsistency.notBounded(),
         batchItemLimit: Int = DEFAULT_SCAN_BATCH_ITEM_LIMIT,
         batchSizeLimit: StorageSize = DEFAULT_SCAN_BATCH_SIZE_LIMIT,
-        @VolatileCouchbaseApi concurrency: Int = 1,
+        concurrency: Int = 1,
     ): Flow<GetResult> {
         return scan(type, common, idsOnly = false, consistency, batchItemLimit, batchSizeLimit, concurrency)
             .map {
@@ -284,7 +284,7 @@ public class Collection internal constructor(
         consistency: KvScanConsistency = KvScanConsistency.notBounded(),
         batchItemLimit: Int = DEFAULT_SCAN_BATCH_ITEM_LIMIT,
         batchSizeLimit: StorageSize = DEFAULT_SCAN_BATCH_SIZE_LIMIT,
-        @VolatileCouchbaseApi concurrency: Int = 1,
+        concurrency: Int = 1,
     ): Flow<String> {
         return scan(type, common, idsOnly = true, consistency, batchItemLimit, batchSizeLimit, concurrency)
             .map { it.keyBytes().toStringUtf8() }

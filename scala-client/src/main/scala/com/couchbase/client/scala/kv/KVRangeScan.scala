@@ -1,6 +1,5 @@
 package com.couchbase.client.scala.kv
 
-import com.couchbase.client.core.annotation.Stability
 import com.couchbase.client.core.cnc.RequestSpan
 import com.couchbase.client.core.kv.{CoreRangeScanItem, CoreScanTerm}
 import com.couchbase.client.core.retry.RetryStrategy
@@ -181,7 +180,6 @@ case class ScanOptions(
     *
     * @return a copy of this with the change applied, for chaining.
     */
-  @Stability.Volatile
   def concurrency(value: Int): ScanOptions = {
     copy(concurrency = Some(value))
   }

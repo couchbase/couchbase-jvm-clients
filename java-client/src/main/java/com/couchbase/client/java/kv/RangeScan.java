@@ -28,7 +28,6 @@ import java.util.Optional;
  * <p>
  * Use {@link ScanType#rangeScan(ScanTerm, ScanTerm)} to construct.
  */
-@Stability.Volatile
 public class RangeScan extends ScanType {
 
   @Nullable private final ScanTerm from;
