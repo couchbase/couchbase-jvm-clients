@@ -24,7 +24,6 @@ import com.couchbase.client.core.error.ConversationalChatCurrentlyUnavailableExc
 import com.couchbase.client.core.error.FeatureNotAvailableException
 import com.couchbase.client.core.error.InvalidArgumentException
 import com.couchbase.client.kotlin.CommonOptions
-import com.couchbase.client.kotlin.annotations.VolatileCouchbaseApi
 import com.couchbase.client.kotlin.await
 import com.couchbase.client.kotlin.codec.JsonSerializer
 import com.couchbase.client.kotlin.query.QueryProfile
@@ -57,7 +56,6 @@ import com.couchbase.client.kotlin.query.conversational.internal.CorePauseOption
  * [pause], [resume] and [end] do not overlap for the same chat, including across `ConversationalQueryChat`
  * objects for the same chat, and any other operations whose order matters.
  */
-@VolatileCouchbaseApi
 public class ConversationalQueryChat internal constructor(
     private val ops: CoreConversationalQueryOps,
     private val state: CoreChatState,

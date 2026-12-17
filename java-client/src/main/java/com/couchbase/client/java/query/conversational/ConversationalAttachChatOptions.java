@@ -29,7 +29,6 @@ import static com.couchbase.client.core.util.Validators.notNull;
  * A {@link ConversationalQueryChatHandle} does not contain the chat's model configuration or credential.
  * Supply them here if the chat's later operations need them.
  */
-@Stability.Volatile
 public class ConversationalAttachChatOptions {
   private @Nullable ConversationalModelOptions model;
   private @Nullable ConversationalModelCredential credential;

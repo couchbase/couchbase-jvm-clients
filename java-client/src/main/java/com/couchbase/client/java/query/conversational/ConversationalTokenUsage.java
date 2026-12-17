@@ -16,7 +16,6 @@
 
 package com.couchbase.client.java.query.conversational;
 
-import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.api.query.CoreTokenUsage;
 
 import java.util.Optional;
@@ -26,7 +25,6 @@ import static java.util.Objects.requireNonNull;
 /**
  * Model token usage reported by the query service.
  */
-@Stability.Volatile
 public final class ConversationalTokenUsage {
   private final CoreTokenUsage internal;
 

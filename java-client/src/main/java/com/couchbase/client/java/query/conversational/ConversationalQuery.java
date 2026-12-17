@@ -50,7 +50,6 @@ import static java.util.Objects.requireNonNull;
  * Conversational query is not supported with {@code couchbase2://} connections; {@link Cluster#conversationalQuery()}
  * fails with {@link FeatureNotAvailableException}. Chats are also not supported with Capella Private Link.
  */
-@Stability.Volatile
 public final class ConversationalQuery {
   private final CoreConversationalQueryOps ops;
   private final JsonSerializer defaultSerializer;

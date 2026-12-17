@@ -21,7 +21,6 @@ import com.couchbase.client.core.api.query.CoreConversationalQueryResult
 import com.couchbase.client.core.api.query.CoreTokenUsage
 import com.couchbase.client.core.deps.com.fasterxml.jackson.core.type.TypeReference
 import com.couchbase.client.core.json.Mapper
-import com.couchbase.client.kotlin.annotations.VolatileCouchbaseApi
 import com.couchbase.client.kotlin.codec.JsonSerializer
 import com.couchbase.client.kotlin.internal.toStringUtf8
 import com.couchbase.client.kotlin.query.QueryMetrics
@@ -36,7 +35,6 @@ import kotlin.time.toKotlinDuration
  *
  * It holds the statement the query service generated, if any, and the rows returned by executing it.
  */
-@VolatileCouchbaseApi
 public class ConversationalResult internal constructor(
     core: CoreConversationalQueryResult,
     serializer: JsonSerializer,
@@ -66,7 +64,6 @@ public class ConversationalResult internal constructor(
 /**
  * Information returned by the query service for a conversational query request, aside from any rows.
  */
-@VolatileCouchbaseApi
 public class ConversationalMetadata internal constructor(
     private val core: CoreConversationalQueryMetaData,
 ) {
@@ -152,7 +149,6 @@ public class ConversationalMetadata internal constructor(
  * @property completionTokens The number of tokens the model generated, or null if not reported.
  * @property totalTokens The total number of tokens, or null if not reported.
  */
-@VolatileCouchbaseApi
 public class ConversationalTokenUsage internal constructor(
     public val promptTokens: Int?,
     public val completionTokens: Int?,

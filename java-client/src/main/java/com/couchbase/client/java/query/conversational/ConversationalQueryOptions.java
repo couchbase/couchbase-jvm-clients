@@ -46,7 +46,6 @@ import static com.couchbase.client.core.util.Validators.notNullOrEmpty;
 /**
  * Options for a one-shot {@link ConversationalQuery#query conversational query}.
  */
-@Stability.Volatile
 public class ConversationalQueryOptions extends CommonOptions<ConversationalQueryOptions> {
   private @Nullable ConversationalModelOptions model;
   private @Nullable ConversationalModelCredential credential;

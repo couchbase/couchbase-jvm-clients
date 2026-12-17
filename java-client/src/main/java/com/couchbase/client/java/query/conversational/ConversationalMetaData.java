@@ -38,7 +38,6 @@ import static java.util.stream.Collectors.toList;
 /**
  * Information returned by the query service for a conversational query request, aside from any rows.
  */
-@Stability.Volatile
 public final class ConversationalMetaData {
   private final CoreConversationalQueryMetaData internal;
 

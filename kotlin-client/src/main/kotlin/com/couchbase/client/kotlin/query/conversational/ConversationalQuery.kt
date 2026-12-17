@@ -26,7 +26,6 @@ import com.couchbase.client.kotlin.Cluster
 import com.couchbase.client.kotlin.Collection
 import com.couchbase.client.kotlin.CommonOptions
 import com.couchbase.client.kotlin.Keyspace
-import com.couchbase.client.kotlin.annotations.VolatileCouchbaseApi
 import com.couchbase.client.kotlin.await
 import com.couchbase.client.kotlin.codec.JsonSerializer
 import com.couchbase.client.kotlin.query.QueryProfile
@@ -52,7 +51,6 @@ import kotlin.time.Duration
  *
  * In all methods, a null optional parameter is not sent, so the query service uses its default.
  */
-@VolatileCouchbaseApi
 @SinceCouchbase("8.5")
 public class ConversationalQuery internal constructor(
     private val ops: CoreConversationalQueryOps,

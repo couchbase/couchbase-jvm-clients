@@ -22,7 +22,6 @@ import com.couchbase.client.java.CommonOptions;
 /**
  * Options for {@link ConversationalQueryChat#end}.
  */
-@Stability.Volatile
 public class ConversationalEndOptions extends CommonOptions<ConversationalEndOptions> {
 
   /**

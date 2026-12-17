@@ -19,12 +19,10 @@ package com.couchbase.client.kotlin.query.conversational
 import com.couchbase.client.core.api.query.CoreConversationalQueryOutput
 import com.couchbase.client.core.api.query.CoreModelCredential
 import com.couchbase.client.core.error.InvalidArgumentException
-import com.couchbase.client.kotlin.annotations.VolatileCouchbaseApi
 
 /**
  * The kind of statement the query service generates from a prompt.
  */
-@VolatileCouchbaseApi
 public enum class ConversationalOutput(internal val core: CoreConversationalQueryOutput) {
     /**
      * A SQL++ statement. This is the server's default.
@@ -64,7 +62,6 @@ public enum class ConversationalOutput(internal val core: CoreConversationalQuer
  * Values are converted to JSON using the serializer of the operation that sends them: for a one-shot
  * [ConversationalQuery.query], its `serializer` argument if given; otherwise the cluster's default JSON serializer.
  */
-@VolatileCouchbaseApi
 public class ConversationalModelOptions(
     public val provider: String? = null,
     public val name: String? = null,
@@ -92,7 +89,6 @@ public class ConversationalModelOptions(
  * This is separate from the Couchbase credentials used to connect to the cluster.
  * Its secrets are redacted from [toString].
  */
-@VolatileCouchbaseApi
 public class ConversationalModelCredential private constructor(
     internal val core: CoreModelCredential,
 ) {

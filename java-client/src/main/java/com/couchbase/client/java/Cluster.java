@@ -402,7 +402,6 @@ public class Cluster implements Closeable {
    *
    * @throws FeatureNotAvailableException if connected with {@code couchbase2://}, which does not support it.
    */
-  @Stability.Volatile
   public ConversationalQuery conversationalQuery() {
     CoreConversationalQueryOps ops = asyncCluster.couchbaseOps().conversationalQueryOps();
     if (ops instanceof ProtostellarCoreConversationalQueryOps) {

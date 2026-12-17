@@ -16,7 +16,6 @@
 
 package com.couchbase.client.java.query.conversational;
 
-import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.api.query.CoreConversationalQueryOutput;
 
 import static java.util.Objects.requireNonNull;
@@ -24,7 +23,6 @@ import static java.util.Objects.requireNonNull;
 /**
  * The kind of statement the query service generates from a prompt.
  */
-@Stability.Volatile
 public enum ConversationalOutput {
   /**
    * A SQL++ statement. This is the default.

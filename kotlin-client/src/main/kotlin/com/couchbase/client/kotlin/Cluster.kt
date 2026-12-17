@@ -238,7 +238,6 @@ public class Cluster internal constructor(
      *
      * @throws FeatureNotAvailableException if connected with `couchbase2://`, which does not support it.
      */
-    @VolatileCouchbaseApi
     @get:SinceCouchbase("8.5")
     public val conversationalQuery: ConversationalQuery
         get() {
