@@ -40,6 +40,7 @@ import com.couchbase.client.core.deps.io.netty.channel.ChannelOption;
 import com.couchbase.client.core.deps.io.netty.channel.ChannelPipeline;
 import com.couchbase.client.core.deps.io.netty.channel.WriteBufferWaterMark;
 import com.couchbase.client.core.deps.io.netty.channel.epoll.EpollChannelOption;
+import com.couchbase.client.core.deps.io.netty.handler.ssl.SslHandler;
 import com.couchbase.client.core.diagnostics.EndpointDiagnostics;
 import com.couchbase.client.core.diagnostics.InternalEndpointDiagnostics;
 import com.couchbase.client.core.env.CoreEnvironment;
@@ -422,6 +423,7 @@ public abstract class BaseEndpoint implements Endpoint {
         ChannelFuture connectFuture = channelBootstrap.connect();
         attempt.channel(connectFuture.channel());
         return channelFutureIntoMono(connectFuture)
+          .flatMap(this::awaitTlsHandshakeIfHttp)
           // Netty completes this "connect" future immediately _prior_ to calling channelActive.
           // Publishing on a different scheduler ensures any writes triggered by "connect"
           // happen _after_ Netty calls channelActive. This is important because some requests
@@ -486,6 +488,11 @@ public abstract class BaseEndpoint implements Endpoint {
             this.circuitBreaker.reset();
             lastConnectedAt = now;
             state.transition(EndpointState.CONNECTED);
+            // The channel may have closed before we got here (e.g. the server rejected the client
+            // certificate just after the TLS handshake), when notifyChannelInactive would have ignored it.
+            if (!channel.isActive()) {
+              notifyChannelInactive();
+            }
           }
         },
         error -> endpointContext.environment().eventBus().publish(
@@ -639,12 +646,12 @@ public abstract class BaseEndpoint implements Endpoint {
 
     long connectedSince = System.nanoTime() - lastConnectedAt;
 
-    if (state() == EndpointState.CONNECTED) {
+    // Compare-and-transition, so a disconnect is only handled once (this can also be called after connecting).
+    if (state.compareAndTransition(EndpointState.CONNECTED, EndpointState.DISCONNECTED)) {
       endpointContext.get().environment().eventBus().publish(
         new UnexpectedEndpointDisconnectedEvent(endpointContext.get(), outstandingBeforeInactive, connectedSince)
       );
 
-      state.transition(EndpointState.DISCONNECTED);
       connect();
     }
   }
@@ -822,6 +829,22 @@ public abstract class BaseEndpoint implements Endpoint {
         completableFuture.cancel(false);
       }
     });
+  }
+
+  // A connection is only ready for operations once TLS is up.
+  private Mono<Channel> awaitTlsHandshakeIfHttp(final Channel channel) {
+    SslHandler sslHandler = channel.pipeline().get(SslHandler.class);
+    // KV's connect already waits for this (its HELLO can't complete before the handshake).
+    if (serviceType == ServiceType.KV || sslHandler == null) {
+      return Mono.just(channel);
+    }
+    return Mono.create(sink -> sslHandler.handshakeFuture().addListener(f -> {
+      if (f.isSuccess()) {
+        sink.success(channel);
+      } else {
+        sink.error(f.cause());
+      }
+    }));
   }
 
   /**
