@@ -27,6 +27,7 @@ import com.couchbase.client.core.api.shared.CoreMutationState;
 import com.couchbase.client.core.deps.com.fasterxml.jackson.databind.JsonNode;
 import com.couchbase.client.core.deps.com.fasterxml.jackson.databind.node.ObjectNode;
 import com.couchbase.client.core.endpoint.http.CoreCommonOptions;
+import com.couchbase.client.core.error.InvalidArgumentException;
 import com.couchbase.client.core.json.Mapper;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -37,6 +38,7 @@ import java.util.List;
 import static com.couchbase.client.core.util.CbCollections.listOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ConversationalQueryEncodingTest {
@@ -125,6 +127,35 @@ class ConversationalQueryEncodingTest {
   @Test
   void oneShotQueryIsReadonly() {
     ObjectNode body = ConversationalQueryEncoding.queryBody("prompt", KEYSPACES, new Options());
+    assertTrue(body.path("readonly").booleanValue());
+  }
+
+  @Test
+  void oneShotQueryRejectsRawReadonlyUnlessTrue() {
+    for (String raw : listOf(
+      "{\"readonly\":false}",
+      "{\"readonly\":\"false\"}",
+      "{\"readonly\":null}",
+      "{\"readOnly\":false}",
+      "{\"READONLY\":false}",
+      "{\" readonly \":false}",
+      "{\"readonly\":true,\"readOnly\":false}"
+    )) {
+      Options options = new Options();
+      options.raw = Mapper.decodeIntoTree(raw);
+      assertThrows(
+        InvalidArgumentException.class,
+        () -> ConversationalQueryEncoding.queryBody("prompt", KEYSPACES, options),
+        raw
+      );
+    }
+  }
+
+  @Test
+  void oneShotQueryAllowsRawReadonlyTrue() {
+    Options options = new Options();
+    options.raw = Mapper.createObjectNode().put("readonly", true);
+    ObjectNode body = ConversationalQueryEncoding.queryBody("prompt", KEYSPACES, options);
     assertTrue(body.path("readonly").booleanValue());
   }
 

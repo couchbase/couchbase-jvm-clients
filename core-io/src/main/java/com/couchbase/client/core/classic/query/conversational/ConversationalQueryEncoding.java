@@ -122,12 +122,32 @@ class ConversationalQueryEncoding {
   }
 
   static ObjectNode queryBody(String prompt, List<CoreKeyspace> keyspaces, CoreConversationalQueryOptions options) {
-    // The RFC requires sending a one-shot query as readonly.
+    // The RFC requires sending a one-shot query as readonly. Raw options are applied last, so must not override it.
+    requireRawReadonlyIsNotFalse(options.raw());
     ObjectNode body = ClassicCoreQueryOps.convertOptions(asQueryOptions(options, true));
     body.put("statement", usingAiStatement(prompt, keyspaces, options.useKnowledge(),
         options.hint(), options.execute(), options.output()));
     applyModelInputs(body, options.model(), options.credential());
     return body;
+  }
+
+  /**
+   * The request is also flagged as idempotent, so it would not be safe to let the user turn off readonly.
+   * <p>
+   * The query service trims parameter names and matches them case-insensitively, so this check does too.
+   */
+  private static void requireRawReadonlyIsNotFalse(@Nullable JsonNode raw) {
+    if (raw == null) return;
+    raw.fieldNames().forEachRemaining(name -> {
+      if (!name.trim().equalsIgnoreCase("readonly")) {
+        return;
+      }
+      JsonNode value = raw.get(name);
+      if (!(value.isBoolean() && value.booleanValue())) {
+        throw InvalidArgumentException.fromMessage("A one-shot conversational query is always readonly, so the raw option '"
+          + name + "' must be true if specified, but got: " + value);
+      }
+    });
   }
 
   static ObjectNode askBody(String prompt, CoreAskOptions options) {
