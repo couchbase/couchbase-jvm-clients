@@ -21,6 +21,7 @@ import com.couchbase.client.core.deps.com.fasterxml.jackson.annotation.JsonIgnor
 import com.couchbase.client.core.deps.com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -121,7 +122,8 @@ public class UserAndMetadata {
   }
 
   private static Optional<Instant> parseOptionalInstant(String passwordChanged) {
-    return isNullOrEmpty(passwordChanged) ? Optional.empty() : Optional.of(Instant.parse(passwordChanged));
+    // Not Instant.parse, which rejects non-UTC offsets like "+01:00" before Java 12.
+    return isNullOrEmpty(passwordChanged) ? Optional.empty() : Optional.of(OffsetDateTime.parse(passwordChanged).toInstant());
   }
 
   @Override
