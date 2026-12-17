@@ -36,7 +36,6 @@ import static com.couchbase.client.java.kv.GetResult.convertContentToString;
 /**
  * Returned for each found item in a KV Range Scan operation.
  */
-@Stability.Volatile
 public class ScanResult {
 
   /**

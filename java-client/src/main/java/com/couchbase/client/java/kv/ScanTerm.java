@@ -26,7 +26,6 @@ import static com.couchbase.client.core.util.Validators.notNullOrEmpty;
 /**
  * A single {@link ScanTerm} identifying either the point to scan from or to scan to.
  */
-@Stability.Volatile
 public class ScanTerm {
 
   /**

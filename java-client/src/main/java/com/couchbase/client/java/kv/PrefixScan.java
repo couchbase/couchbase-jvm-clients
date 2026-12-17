@@ -16,7 +16,6 @@
 
 package com.couchbase.client.java.kv;
 
-import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.kv.CoreRangeScan;
 import com.couchbase.client.core.kv.CoreScanType;
 
@@ -27,7 +26,6 @@ import static java.util.Objects.requireNonNull;
  * <p>
  * Use {@link ScanType#prefixScan(String)} to construct.
  */
-@Stability.Volatile
 public class PrefixScan extends ScanType {
   private final String prefix;
 

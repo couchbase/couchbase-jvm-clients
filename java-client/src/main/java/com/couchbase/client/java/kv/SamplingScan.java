@@ -27,7 +27,6 @@ import com.couchbase.client.core.kv.CoreSamplingScan;
  * <p>
  * Use {@link ScanType#samplingScan(long)} and {@link ScanType#samplingScan(long, long)} to construct.
  */
-@Stability.Volatile
 public class SamplingScan extends ScanType {
   private final long limit;
   private final Optional<Long> seed;

@@ -38,7 +38,6 @@ import com.couchbase.client.java.codec.Transcoder;
 /**
  * Allows to customize the various range and sampling scan options.
  */
-@Stability.Volatile
 public class ScanOptions extends CommonOptions<ScanOptions> {
 
   public static ScanOptions scanOptions() {
@@ -167,7 +166,6 @@ public class ScanOptions extends CommonOptions<ScanOptions> {
    * @return the {@link ScanOptions} to allow method chaining.
    * @throws InvalidArgumentException if concurrency is less than 1.
    */
-  @Stability.Volatile
   public ScanOptions concurrency(int concurrency) {
     if (concurrency < 1) {
       throw InvalidArgumentException.fromMessage("The concurrency must be greater than 0, but got " + concurrency);

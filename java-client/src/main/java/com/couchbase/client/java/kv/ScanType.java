@@ -16,7 +16,6 @@
 
 package com.couchbase.client.java.kv;
 
-import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.kv.CoreScanType;
 import reactor.util.annotation.Nullable;
 
@@ -34,7 +33,6 @@ import static com.couchbase.client.core.util.CbStrings.MAX_CODE_POINT_AS_STRING;
  *   <li>{@link #samplingScan(long)} - A random sample of documents.</li>
  * </ul>
  */
-@Stability.Volatile
 public abstract class ScanType {
 
   /**
