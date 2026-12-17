@@ -27,7 +27,6 @@ import org.jspecify.annotations.Nullable;
 /**
  * Options for {@link ConversationalQueryChat#pause}.
  */
-@Stability.Volatile
 public class ConversationalPauseOptions extends CommonOptions<ConversationalPauseOptions> {
   private @Nullable Boolean summarize;
 

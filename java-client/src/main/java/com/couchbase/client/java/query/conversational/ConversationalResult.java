@@ -34,7 +34,6 @@ import static java.util.stream.Collectors.toList;
  * <p>
  * It holds the statement the query service generated, if any, and the rows returned by executing it.
  */
-@Stability.Volatile
 public final class ConversationalResult {
   private final CoreConversationalQueryResult internal;
   private final JsonSerializer serializer;

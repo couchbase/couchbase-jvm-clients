@@ -21,7 +21,6 @@ import com.couchbase.client.core.deps.com.fasterxml.jackson.databind.Deserializa
 import com.couchbase.client.core.deps.com.fasterxml.jackson.databind.JsonNode
 import com.couchbase.client.core.error.InvalidArgumentException
 import com.couchbase.client.core.json.Mapper
-import com.couchbase.client.kotlin.annotations.VolatileCouchbaseApi
 
 /**
  * An immutable, serializable snapshot of the client-side state needed to continue a chat:
@@ -35,7 +34,6 @@ import com.couchbase.client.kotlin.annotations.VolatileCouchbaseApi
  *
  * A handle must be used with the same Couchbase cluster where the chat was created. The SDK does not check this.
  */
-@VolatileCouchbaseApi
 public class ConversationalQueryChatHandle private constructor(
     private val chatId: String,
     private val owner: String?,

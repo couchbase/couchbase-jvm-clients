@@ -48,7 +48,6 @@ import static com.couchbase.client.core.util.Validators.notNullOrEmpty;
  * <p>
  * There are no model or credential options, as a chat uses the ones it was created with.
  */
-@Stability.Volatile
 public class ConversationalAskOptions extends CommonOptions<ConversationalAskOptions> {
   private @Nullable String hint;
   private @Nullable Boolean execute;

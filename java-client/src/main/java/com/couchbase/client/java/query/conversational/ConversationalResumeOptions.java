@@ -22,7 +22,6 @@ import com.couchbase.client.java.CommonOptions;
 /**
  * Options for {@link ConversationalQueryChat#resume}.
  */
-@Stability.Volatile
 public class ConversationalResumeOptions extends CommonOptions<ConversationalResumeOptions> {
 
   /**

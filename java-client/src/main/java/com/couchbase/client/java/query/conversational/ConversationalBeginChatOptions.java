@@ -32,7 +32,6 @@ import static com.couchbase.client.core.util.Validators.notNull;
 /**
  * Options for {@link ConversationalQuery#beginChat}.
  */
-@Stability.Volatile
 public class ConversationalBeginChatOptions extends CommonOptions<ConversationalBeginChatOptions> {
   private @Nullable ConversationalModelOptions model;
   private @Nullable ConversationalModelCredential credential;

@@ -16,7 +16,6 @@
 
 package com.couchbase.client.java.query.conversational;
 
-import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.api.query.CoreChatState;
 import com.couchbase.client.core.api.query.CoreConversationalQueryOps;
 import com.couchbase.client.core.api.query.CoreModelCredential;
@@ -58,7 +57,6 @@ import static java.util.Objects.requireNonNull;
  * {@code pause}, {@code resume} and {@code end} do not overlap for the same chat, including across {@code ConversationalQueryChat}
  * objects for the same chat, and any other operations whose order matters.
  */
-@Stability.Volatile
 public final class ConversationalQueryChat {
   private final CoreConversationalQueryOps ops;
   private final CoreChatState state;

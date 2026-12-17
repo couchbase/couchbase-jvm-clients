@@ -30,7 +30,6 @@ import static java.util.Objects.requireNonNull;
  * A {@link #capella} credential routes model requests through Capella. Any other credential, or no credential,
  * sends model requests directly from the query service to the configured provider.
  */
-@Stability.Volatile
 public final class ConversationalModelCredential {
   private final CoreModelCredential internal;
 

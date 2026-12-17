@@ -17,7 +17,6 @@
 package com.couchbase.client.java.query.conversational;
 
 import com.couchbase.client.core.CoreKeyspace;
-import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.java.Collection;
 
 import java.util.Objects;
@@ -30,7 +29,6 @@ import static com.couchbase.client.core.util.Validators.notNullOrEmpty;
  * <p>
  * Unlike a {@link Collection}, creating a keyspace does not require opening the bucket.
  */
-@Stability.Volatile
 public final class ConversationalKeyspace {
   private final String bucket;
   private final String scope;

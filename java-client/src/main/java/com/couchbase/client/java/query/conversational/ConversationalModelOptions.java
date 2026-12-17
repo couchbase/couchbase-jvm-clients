@@ -39,7 +39,6 @@ import static com.couchbase.client.core.util.Validators.notNullOrEmpty;
  * With a {@link ConversationalModelCredential#capella} credential, only {@link #provider} and {@link #name} are supported.
  * Setting any other option causes the operation to fail with {@code InvalidArgumentException}.
  */
-@Stability.Volatile
 public class ConversationalModelOptions {
   private @Nullable String provider;
   private @Nullable String name;

@@ -444,7 +444,6 @@ class AsyncCluster(
     *
     * Throws `FeatureNotAvailableException` if connected with `couchbase2://`, which does not support it.
     */
-  @Stability.Volatile
   @SinceCouchbase("8.5")
   def conversationalQuery(): AsyncConversationalQuery = {
     ConversationalQuery.requireSupported(conversationalQueryOps)

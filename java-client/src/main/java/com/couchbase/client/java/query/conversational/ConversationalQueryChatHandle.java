@@ -16,7 +16,6 @@
 
 package com.couchbase.client.java.query.conversational;
 
-import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.api.query.CoreChatState;
 import com.couchbase.client.core.deps.com.fasterxml.jackson.databind.DeserializationFeature;
 import com.couchbase.client.core.deps.com.fasterxml.jackson.databind.JsonNode;
@@ -42,7 +41,6 @@ import static java.util.Objects.requireNonNull;
  * <p>
  * A handle must be used with the same Couchbase cluster where the chat was created. The SDK does not check this.
  */
-@Stability.Volatile
 public final class ConversationalQueryChatHandle {
   private static final String CHAT_ID = "chatId";
   private static final String OWNER = "owner";
