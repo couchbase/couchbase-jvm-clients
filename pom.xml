@@ -22,7 +22,7 @@
         <reactor.version>3.9.1</reactor.version>
         <reactive-streams.version>1.0.4</reactive-streams.version>
         <blockhound.version>1.0.19.RELEASE</blockhound.version>
-        <micrometer.version>1.12.9</micrometer.version>
+        <micrometer.version>1.18.1</micrometer.version>
         <slf4j.version>1.7.36</slf4j.version>
         <karaf.version>4.4.3</karaf.version>
         <!-- Logback 1.3 still supports Java 8 (1.4 doesn't), but requires a jump to SLF4J 2.X -->
