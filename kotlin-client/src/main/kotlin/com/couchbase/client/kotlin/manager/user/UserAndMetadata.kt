@@ -18,6 +18,7 @@ package com.couchbase.client.kotlin.manager.user
 
 import com.couchbase.client.core.deps.com.fasterxml.jackson.databind.node.ObjectNode
 import java.time.Instant
+import java.time.OffsetDateTime
 
 /**
  * Information about a user, as returned from [UserManager.getUser] or [UserManager.getAllUsers].
@@ -42,7 +43,8 @@ public class UserAndMetadata(
                     roles = effectiveRolesAndOrigins.filter { it.innate }.map { it.role }.toSet(),
                 ),
                 domain = AuthDomain.of(json.path("domain").textValue()),
-                passwordChanged = json.get("password_change_date")?.let { Instant.parse(it.textValue()) },
+                // Not Instant.parse, which rejects non-UTC offsets like "+01:00" before Java 12.
+                passwordChanged = json.get("password_change_date")?.let { OffsetDateTime.parse(it.textValue()).toInstant() },
                 externalGroups = json.path("external_groups").map { it.textValue() }.toSet(),
                 effectiveRolesAndOrigins = effectiveRolesAndOrigins,
             )

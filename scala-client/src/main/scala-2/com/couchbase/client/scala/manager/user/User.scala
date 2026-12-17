@@ -16,7 +16,7 @@
 
 package com.couchbase.client.scala.manager.user
 
-import java.time.Instant
+import java.time.{Instant, OffsetDateTime}
 
 import com.couchbase.client.core.deps.com.fasterxml.jackson.annotation.JsonProperty
 import com.couchbase.client.scala.util.CouchbasePickler
@@ -95,7 +95,8 @@ case class UserAndMetadata(
   }
 
   def passwordChanged: Option[Instant] = {
-    _passwordChanged.map(v => Instant.parse(v))
+    // Not Instant.parse, which rejects non-UTC offsets like "+01:00" before Java 12.
+    _passwordChanged.map(v => OffsetDateTime.parse(v).toInstant)
   }
 
   def user: User = {
