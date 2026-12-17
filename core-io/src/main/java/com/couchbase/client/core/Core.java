@@ -72,6 +72,7 @@ import com.couchbase.client.core.endpoint.http.CoreHttpClient;
 import com.couchbase.client.core.env.Authenticator;
 import com.couchbase.client.core.env.CoreEnvironment;
 import com.couchbase.client.core.env.DelegatingAuthenticator;
+import com.couchbase.client.core.env.OwnedOrExternal;
 import com.couchbase.client.core.env.RequestTracerDecorator;
 import com.couchbase.client.core.env.SeedNode;
 import com.couchbase.client.core.error.AlreadyShutdownException;
@@ -140,6 +141,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static com.couchbase.client.core.api.CoreCouchbaseOps.checkConnectionStringScheme;
+import static com.couchbase.client.core.env.OwnedOrExternal.external;
 import static com.couchbase.client.core.util.CbCollections.isNullOrEmpty;
 import static com.couchbase.client.core.util.ConnectionStringUtil.asConnectionString;
 import static com.couchbase.client.core.util.ConnectionStringUtil.sanityCheckPorts;
@@ -245,23 +247,16 @@ public class Core implements CoreCouchbaseOps, AutoCloseable {
   private final AtomicBoolean shutdown = new AtomicBoolean(false);
 
   /**
-   * Shuts down the core the first time something subscribes. Because of the {@code cache()}, all subscribers get
-   * the same result, and the shutdown continues even if they cancel or time out. Otherwise, a timeout could leave
-   * the configuration provider running, with nothing left to stop it.
+   * True if shutting down this core should also shut down the environment.
    */
-  private final Mono<Void> shutdownOnce = Mono.defer(this::doShutdown)
-    .subscribeOn(Schedulers.fromExecutor(Core::runInShutdownThread)) // because stopping transactions cleanup blocks
-    .cache();
+  private final boolean ownsEnvironment;
 
   /**
-   * Shuts down the core, and then the environment. For when the cluster owns the environment.
-   * <p>
-   * The environment waits for the core, because the core needs the environment's threads to disconnect the nodes.
-   * Because of the {@code cache()}, the environment is shut down even if the caller cancels or times out
-   * while the core is still shutting down.
+   * Shuts everything down the first time something subscribes. Because of the {@code cache()}, all subscribers get
+   * the same result, and the shutdown continues even if they cancel or time out. Otherwise, a timeout could leave
+   * the configuration provider or an owned environment running, with nothing left to stop it.
    */
-  private final Mono<Void> shutdownWithEnvironmentOnce = Mono.defer(this::doShutdownWithEnvironment)
-    .cache();
+  private final Mono<Void> shutdownOnce = Mono.defer(this::doShutdown).cache();
 
   /**
    * What's being shut down now, for the timeout message.
@@ -315,6 +310,9 @@ public class Core implements CoreCouchbaseOps, AutoCloseable {
   private final AppTelemetry appTelemetry;
 
   /**
+   * Treats the environment as {@link OwnedOrExternal#external external}. Shutting down the core does not shut down
+   * the environment; that's the caller's responsibility.
+   *
    * @deprecated Please use {@link #create(CoreEnvironment, Authenticator, ConnectionString)} instead.
    */
   @Deprecated
@@ -326,19 +324,52 @@ public class Core implements CoreCouchbaseOps, AutoCloseable {
     return create(environment, authenticator, asConnectionString(seedNodes));
   }
 
+  /**
+   * Treats the environment as {@link OwnedOrExternal#external external}. Shutting down the core does not shut down
+   * the environment; that's the caller's responsibility.
+   *
+   * @see #create(OwnedOrExternal, Authenticator, ConnectionString)
+   */
   public static Core create(
     final CoreEnvironment environment,
     final Authenticator authenticator,
     final ConnectionString connectionString
   ) {
+    return create(external(environment), authenticator, connectionString);
+  }
+
+  /**
+   * @param environment shut down along with the core if owned.
+   * If this method throws, the caller is still responsible for the environment.
+   */
+  @Stability.Internal
+  public static Core create(
+    OwnedOrExternal<? extends CoreEnvironment> environment,
+    Authenticator authenticator,
+    ConnectionString connectionString
+  ) {
     return new Core(environment, authenticator, connectionString);
   }
 
+  /**
+   * Treats the environment as {@link OwnedOrExternal#external external}.
+   */
   protected Core(
     final CoreEnvironment environment,
     final Authenticator initialAuthenticator,
     final ConnectionString connectionString
   ) {
+    this(external(environment), initialAuthenticator, connectionString);
+  }
+
+  Core(
+    OwnedOrExternal<? extends CoreEnvironment> ownedOrExternalEnvironment,
+    Authenticator initialAuthenticator,
+    ConnectionString connectionString
+  ) {
+    this.ownsEnvironment = ownedOrExternalEnvironment.isOwned();
+    CoreEnvironment environment = ownedOrExternalEnvironment.get();
+
     checkConnectionStringScheme(connectionString, ConnectionString.Scheme.COUCHBASE, ConnectionString.Scheme.COUCHBASES);
     sanityCheckPorts(connectionString);
 
@@ -802,24 +833,20 @@ public class Core implements CoreCouchbaseOps, AutoCloseable {
   }
 
   /**
-   * Shuts down this core, but not its environment.
+   * Shuts down this core, and then the environment if the core owns it.
    *
-   * @see #shutdown(Duration, boolean)
+   * @see #shutdown(Duration)
    */
   @Stability.Internal
   public Mono<Void> shutdown() {
-    return shutdown(coreContext.environment().timeoutConfig().disconnectTimeout(), false);
+    return shutdown(coreContext.environment().timeoutConfig().disconnectTimeout());
   }
 
   @Stability.Internal
   @Override
-  public Mono<Void> shutdown(
-    Duration timeout,
-    boolean shutDownEnvironment
-  ) {
-    Mono<Void> sharedShutdown = shutDownEnvironment ? shutdownWithEnvironmentOnce : shutdownOnce;
+  public Mono<Void> shutdown(Duration timeout) {
     // Not on the environment's scheduler, because it might already be disposed if this isn't the first call.
-    return sharedShutdown.timeout(timeout, Mono.error(() -> shutdownTimeoutException(timeout)));
+    return shutdownOnce.timeout(timeout, Mono.error(() -> shutdownTimeoutException(timeout)));
   }
 
   private TimeoutException shutdownTimeoutException(Duration timeout) {
@@ -831,9 +858,49 @@ public class Core implements CoreCouchbaseOps, AutoCloseable {
   }
 
   /**
-   * Runs the steps one after another. If a step fails, the later ones still run.
+   * Shuts down the core, and then the environment if the core owns it.
+   * <p>
+   * The environment waits for the core, because the core needs the environment's threads to disconnect the nodes.
    */
   private Mono<Void> doShutdown() {
+    Mono<Void> shutdownCore = Mono.defer(this::shutdownCore)
+      .subscribeOn(Schedulers.fromExecutor(Core::runInShutdownThread)) // because stopping transactions cleanup blocks
+      .cache(); // so it continues even if the environment stops waiting for it
+
+    if (!ownsEnvironment) {
+      return shutdownCore;
+    }
+
+    Duration limit = maxWaitForCoreShutdown();
+
+    // The result is cached, so a timeout here would make every later call fail, even after the environment shuts down.
+    // Callers have their own timeouts, so use one that's longer than the environment's shutdown could reasonably take.
+    Duration environmentTimeout = Duration.ofDays(1);
+
+    return Flux.concatDelayError(
+      shutdownCore.timeout(limit, Mono.error(() -> {
+        // Log it, because the caller probably stopped waiting long ago.
+        logger.warn("The core did not shut down within {}; shutting down its environment anyway. Still waiting for the {}.", limit, currentShutdownStep);
+        return shutdownTimeoutException(limit);
+      })),
+      shutdownStep("environment", Mono.defer(() -> environment().shutdownReactive(environmentTimeout)))
+    ).then();
+  }
+
+  /**
+   * How long an owned environment waits for the core to shut down. After that, assume the core is stuck,
+   * and shut down the environment anyway. This doesn't stop the core's shutdown, which might still finish later.
+   * <p>
+   * Can be overridden in tests.
+   */
+  Duration maxWaitForCoreShutdown() {
+    return Duration.ofMinutes(10);
+  }
+
+  /**
+   * Runs the steps one after another. If a step fails, the later ones still run.
+   */
+  private Mono<Void> shutdownCore() {
     // Transactions cleanup is optional, because other clients can finish it later. If the cluster isn't responding,
     // leave enough time for the important steps, so the disconnect can still succeed.
     //
@@ -866,35 +933,6 @@ public class Core implements CoreCouchbaseOps, AutoCloseable {
         CoreLimiter.decrement();
         eventBus.publish(new ShutdownCompletedEvent(start.elapsed(), coreContext));
       });
-  }
-
-  private Mono<Void> doShutdownWithEnvironment() {
-    Duration limit = maxWaitForCoreShutdown();
-
-    Mono<Void> shutdownCore = shutdownOnce.timeout(limit, Mono.error(() -> {
-      // Log it, because the caller probably stopped waiting long ago.
-      logger.warn("The core did not shut down within {}; shutting down its environment anyway. Still waiting for the {}.", limit, currentShutdownStep);
-      return shutdownTimeoutException(limit);
-    }));
-
-    // The result is cached, so a timeout here would make every later call fail, even after the environment shuts down.
-    // Callers have their own timeouts, so use one that's longer than the environment's shutdown could reasonably take.
-    Duration environmentTimeout = Duration.ofDays(1);
-
-    return Flux.concatDelayError(
-      shutdownCore,
-      shutdownStep("environment", Mono.defer(() -> environment().shutdownReactive(environmentTimeout)))
-    ).then();
-  }
-
-  /**
-   * How long an owned environment waits for the core to shut down. After that, assume the core is stuck,
-   * and shut down the environment anyway. This doesn't stop the core's shutdown, which might still finish later.
-   * <p>
-   * Can be overridden in tests.
-   */
-  Duration maxWaitForCoreShutdown() {
-    return Duration.ofMinutes(10);
   }
 
   private Mono<Void> shutdownStep(String name, Mono<Void> action) {

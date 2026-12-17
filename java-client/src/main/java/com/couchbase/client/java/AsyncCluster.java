@@ -248,7 +248,7 @@ public class AsyncCluster {
     this.connectionString = connectionString;
 
     try {
-      this.couchbaseOps = CoreCouchbaseOps.create(environment.get(), initialAuthenticator, connectionString);
+      this.couchbaseOps = CoreCouchbaseOps.create(environment, initialAuthenticator, connectionString);
       this.queryOps = couchbaseOps.queryOps();
       this.searchOps = couchbaseOps.searchOps(null);
 
@@ -567,8 +567,7 @@ public class AsyncCluster {
     return disconnectInternal(
       disconnected,
       timeout,
-      couchbaseOps,
-      environment.isOwned()
+      couchbaseOps
     );
   }
 
@@ -581,10 +580,9 @@ public class AsyncCluster {
   static Mono<Void> disconnectInternal(
     final AtomicBoolean disconnected,
     final Duration timeout,
-    final CoreCouchbaseOps couchbaseOps,
-    final boolean ownsEnvironment
+    final CoreCouchbaseOps couchbaseOps
   ) {
-    return couchbaseOps.shutdown(timeout, ownsEnvironment)
+    return couchbaseOps.shutdown(timeout)
       // As soon as the disconnect starts, because it continues even if the caller cancels.
       // After that, there's nothing left for the cleaner to do.
       .doOnSubscribe(ignored -> disconnected.set(true));

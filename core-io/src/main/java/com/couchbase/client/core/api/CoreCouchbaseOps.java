@@ -31,6 +31,7 @@ import com.couchbase.client.core.api.search.CoreSearchOps;
 import com.couchbase.client.core.diagnostics.ClusterState;
 import com.couchbase.client.core.env.Authenticator;
 import com.couchbase.client.core.env.CoreEnvironment;
+import com.couchbase.client.core.env.OwnedOrExternal;
 import com.couchbase.client.core.error.FeatureNotAvailableException;
 import com.couchbase.client.core.error.InvalidArgumentException;
 import com.couchbase.client.core.manager.CoreBucketManagerOps;
@@ -85,25 +86,24 @@ public interface CoreCouchbaseOps {
   );
 
   /**
-   * Shuts down the core, and then the environment if requested.
+   * Shuts down the core, and then the environment if the core owns it.
    * <p>
-   * The environment is shut down even if shutting down the core fails, or the subscriber cancels. Otherwise,
-   * the threads of an environment owned by the cluster would keep running, and the caller would have no way
-   * to stop them.
+   * An owned environment is shut down even if shutting down the core fails, or the subscriber cancels. Otherwise,
+   * its threads would keep running, and the caller would have no way to stop them.
    * <p>
    * Safe to call more than once.
    *
    * @param timeout how long the caller waits. This does not limit the shutdown itself. If the timeout expires,
    * the Mono fails with a {@link java.util.concurrent.TimeoutException}, but the shutdown continues in the background.
-   * @param shutDownEnvironment true if the cluster owns the environment.
    */
-  Mono<Void> shutdown(
-    Duration timeout,
-    boolean shutDownEnvironment
-  );
+  Mono<Void> shutdown(Duration timeout);
 
+  /**
+   * @param env shut down along with the core if owned.
+   * If this method throws, the caller is still responsible for the environment.
+   */
   static CoreCouchbaseOps create(
-      CoreEnvironment env,
+      OwnedOrExternal<? extends CoreEnvironment> env,
       Authenticator authenticator,
       ConnectionString connectionString
   ) {

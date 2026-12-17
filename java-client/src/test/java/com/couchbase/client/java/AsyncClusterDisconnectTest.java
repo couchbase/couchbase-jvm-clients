@@ -17,12 +17,18 @@
 package com.couchbase.client.java;
 
 import com.couchbase.client.core.api.CoreCouchbaseOps;
+import com.couchbase.client.core.env.OwnedOrExternal;
+import com.couchbase.client.core.env.PasswordAuthenticator;
+import com.couchbase.client.core.util.ConnectionString;
+import com.couchbase.client.java.env.ClusterEnvironment;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static com.couchbase.client.core.env.OwnedOrExternal.external;
+import static com.couchbase.client.core.env.OwnedOrExternal.owned;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -38,12 +44,38 @@ class AsyncClusterDisconnectTest {
   void remembersDisconnectEvenIfCancelled() {
     AtomicBoolean disconnected = new AtomicBoolean();
     CoreCouchbaseOps ops = mock(CoreCouchbaseOps.class);
-    when(ops.shutdown(TIMEOUT, true)).thenReturn(Mono.never());
+    when(ops.shutdown(TIMEOUT)).thenReturn(Mono.never());
 
-    Mono<Void> disconnect = AsyncCluster.disconnectInternal(disconnected, TIMEOUT, ops, true);
+    Mono<Void> disconnect = AsyncCluster.disconnectInternal(disconnected, TIMEOUT, ops);
     assertFalse(disconnected.get()); // because the cleaner creates the Mono when the cluster connects
 
     disconnect.subscribe().dispose();
     assertTrue(disconnected.get());
+  }
+
+  @Test
+  void shutsDownOwnedEnvironment() {
+    ClusterEnvironment env = ClusterEnvironment.create();
+    newAsyncCluster(owned(env)).disconnect(TIMEOUT).join();
+    assertTrue(env.scheduler().isDisposed());
+  }
+
+  @Test
+  void doesNotShutDownExternalEnvironment() {
+    ClusterEnvironment env = ClusterEnvironment.create();
+    try {
+      newAsyncCluster(external(env)).disconnect(TIMEOUT).join();
+      assertFalse(env.scheduler().isDisposed());
+    } finally {
+      env.shutdown();
+    }
+  }
+
+  private static AsyncCluster newAsyncCluster(OwnedOrExternal<ClusterEnvironment> env) {
+    return new AsyncCluster(
+      env,
+      PasswordAuthenticator.create("user", "password"),
+      ConnectionString.create("couchbase://127.0.0.1")
+    );
   }
 }
