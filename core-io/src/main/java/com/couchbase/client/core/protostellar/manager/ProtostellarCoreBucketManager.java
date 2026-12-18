@@ -42,6 +42,7 @@ import java.util.concurrent.CompletableFuture;
 
 import static com.couchbase.client.core.protostellar.CoreProtostellarUtil.incompatibleProtostellar;
 import static com.couchbase.client.core.protostellar.CoreProtostellarUtil.unsupportedInProtostellar;
+import static com.couchbase.client.protostellar.admin.bucket.v1.StorageBackend.STORAGE_BACKEND_MAGMA;
 import static java.util.Objects.requireNonNull;
 
 @Stability.Internal
@@ -95,7 +96,7 @@ public class ProtostellarCoreBucketManager implements CoreBucketManagerOps {
       }).thenApply(v -> v);
   }
 
-  private static CoreBucketSettings extracted(ListBucketsResponse.Bucket bucket) {
+  static CoreBucketSettings extracted(ListBucketsResponse.Bucket bucket) {
     return new CoreBucketSettings() {
       @Override
       public String name() {
@@ -222,19 +223,28 @@ public class ProtostellarCoreBucketManager implements CoreBucketManagerOps {
         return null;
       }
 
+      // The gateway always populates the history retention bytes and duration, as 0 on non-magma buckets.
+      // The cluster manager only returns history retention settings for magma buckets, so match the classic
+      // implementation by returning null for other buckets.
+      private boolean isMagma() {
+        return bucket.hasStorageBackend() && bucket.getStorageBackend() == STORAGE_BACKEND_MAGMA;
+      }
+
       @Override
       public Boolean historyRetentionCollectionDefault() {
-        return null;
+        return isMagma() && bucket.hasHistoryRetentionCollectionDefault() ? bucket.getHistoryRetentionCollectionDefault() : null;
       }
 
       @Override
       public Long historyRetentionBytes() {
-        return null;
+        return isMagma() && bucket.hasHistoryRetentionBytes() ? bucket.getHistoryRetentionBytes() : null;
       }
 
       @Override
       public Duration historyRetentionDuration() {
-        return null;
+        return isMagma() && bucket.hasHistoryRetentionDurationSecs()
+          ? Duration.ofSeconds(Integer.toUnsignedLong(bucket.getHistoryRetentionDurationSecs()))
+          : null;
       }
     };
   }
