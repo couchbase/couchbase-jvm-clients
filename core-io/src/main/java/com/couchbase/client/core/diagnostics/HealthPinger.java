@@ -35,6 +35,7 @@ import com.couchbase.client.core.topology.ClusterTopology;
 import com.couchbase.client.core.topology.ClusterTopologyWithBucket;
 import com.couchbase.client.core.topology.CouchbaseBucketTopology;
 import com.couchbase.client.core.topology.HostAndServicePorts;
+import com.couchbase.client.core.topology.NodeIdentifier;
 import com.couchbase.client.core.util.CbThrowables;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -64,8 +65,10 @@ import static com.couchbase.client.core.service.ServiceType.VIEWS;
 import static com.couchbase.client.core.util.CbCollections.isNullOrEmpty;
 import static com.couchbase.client.core.util.CbCollections.transform;
 import static com.couchbase.client.core.util.CbCollections.transformValues;
+import static java.util.Collections.emptySet;
 import static java.util.Collections.unmodifiableSet;
 import static java.util.stream.Collectors.groupingBy;
+import static java.util.stream.Collectors.toSet;
 
 /**
  * The {@link HealthPinger} allows to "ping" individual services with real operations for their health.
@@ -173,17 +176,24 @@ public class HealthPinger {
     topologiesToScan.stream()
       .filter(Objects::nonNull) // global or specific bucket topology might be absent
       .forEach(topology -> {
-        // When pinging a bucket, ignore nodes that aren't currently hosting the bucket.
+        // When pinging a bucket, ping KV and Views only on nodes currently hosting the bucket.
         // Otherwise, waitUntilReady would likely time out during a rebalance.
-        List<HostAndServicePorts> nodes = bucket != null
-          ? topology.requireBucket().bucket().nodes()
-          : topology.nodes();
+        // Other services don't depend on the bucket, so ping them on every node.
+        Set<NodeIdentifier> nodesHostingBucket = bucket == null
+          ? emptySet()
+          : topology.requireBucket().bucket().nodes().stream()
+            .map(HostAndServicePorts::id)
+            .collect(toSet());
 
-        log.message("extractPingTargets: scanning " + describe(topology, nodes));
+        log.message("extractPingTargets: scanning " + describe(topology, bucket == null ? null : nodesHostingBucket));
 
-        for (HostAndServicePorts node : nodes) {
+        for (HostAndServicePorts node : topology.nodes()) {
           for (ServiceType advertisedService : advertisedServices(node)) {
             if (serviceTypeFilter.contains(advertisedService)) {
+              if (servicesThatRequireBucket.contains(advertisedService) && !nodesHostingBucket.contains(node.id())) {
+                log.message("extractPingTargets: skipping " + advertisedService + " on node " + redactSystem(node.id()) + " because it is not hosting bucket " + redactMeta(bucket));
+                continue;
+              }
               if (advertisedService == VIEWS && bucket != null && !hasActivePartitions(topology, node)) {
                 // ViewLocator only dispatches to nodes hosting active partitions, so a ping
                 // to this node could never succeed. This happens during a rebalance,
@@ -214,11 +224,15 @@ public class HealthPinger {
       && ((CouchbaseBucketTopology) topology.requireBucket().bucket()).hasPrimaryPartitionsOnNode(node.id());
   }
 
-  private static String describe(ClusterTopology topology, List<HostAndServicePorts> nodes) {
+  private static String describe(
+    ClusterTopology topology,
+    @Nullable Set<NodeIdentifier> nodesHostingBucket
+  ) {
     String bucketOrGlobal = (topology instanceof ClusterTopologyWithBucket)
       ? "bucket '" + topology.requireBucket().bucket().name() + "'"
       : "global";
-    return "topology from " + bucketOrGlobal + " ; nodes=" + nodes;
+    String result = "topology from " + bucketOrGlobal + " ; nodes=" + topology.nodes();
+    return nodesHostingBucket == null ? result : result + " ; nodesHostingBucket=" + nodesHostingBucket;
   }
 
   private static Set<ServiceType> advertisedServices(HostAndServicePorts node) {
