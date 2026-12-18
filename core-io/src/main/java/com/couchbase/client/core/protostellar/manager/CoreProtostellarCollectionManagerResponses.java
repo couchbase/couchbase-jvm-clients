@@ -42,7 +42,9 @@ public class CoreProtostellarCollectionManagerResponses {
     for (ListCollectionsResponse.Scope s : response.getScopesList()) {
       List<CollectionsManifestCollection> collections = new LinkedList();
       for (ListCollectionsResponse.Collection c : s.getCollectionsList()) {
-        CollectionsManifestCollection collection = new CollectionsManifestCollection(c.getName(), c.getName(), c.getMaxExpirySecs(), false);
+        CollectionsManifestCollection collection = new CollectionsManifestCollection(c.getName(), c.getName(), c.getMaxExpirySecs(),
+          // The gateway only sends this when history retention is enabled.
+          c.hasHistoryRetentionEnabled() && c.getHistoryRetentionEnabled());
         collections.add(collection);
       }
       CollectionsManifestScope scope = new CollectionsManifestScope(s.getName(), s.getName(), collections);

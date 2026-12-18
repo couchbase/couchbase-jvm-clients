@@ -28,15 +28,16 @@ import com.couchbase.client.protostellar.admin.collection.v1.CreateScopeRequest;
 import com.couchbase.client.protostellar.admin.collection.v1.DeleteCollectionRequest;
 import com.couchbase.client.protostellar.admin.collection.v1.DeleteScopeRequest;
 import com.couchbase.client.protostellar.admin.collection.v1.ListCollectionsRequest;
+import com.couchbase.client.protostellar.admin.collection.v1.UpdateCollectionRequest;
 
 import java.util.concurrent.CompletableFuture;
 
-import static com.couchbase.client.core.protostellar.CoreProtostellarUtil.unsupportedCurrentlyInProtostellar;
 import static com.couchbase.client.core.protostellar.manager.CoreProtostellarCollectionManagerRequests.createCollectionRequest;
 import static com.couchbase.client.core.protostellar.manager.CoreProtostellarCollectionManagerRequests.createScopeRequest;
 import static com.couchbase.client.core.protostellar.manager.CoreProtostellarCollectionManagerRequests.deleteCollectionRequest;
 import static com.couchbase.client.core.protostellar.manager.CoreProtostellarCollectionManagerRequests.deleteScopeRequest;
 import static com.couchbase.client.core.protostellar.manager.CoreProtostellarCollectionManagerRequests.listCollectionsRequest;
+import static com.couchbase.client.core.protostellar.manager.CoreProtostellarCollectionManagerRequests.updateCollectionRequest;
 import static com.couchbase.client.core.protostellar.manager.CoreProtostellarCollectionManagerResponses.convertResponse;
 import static java.util.Objects.requireNonNull;
 
@@ -68,7 +69,12 @@ public final class ProtostellarCoreCollectionManagerOps implements CoreCollectio
                                                   String collectionName,
                                                   CoreCreateOrUpdateCollectionSettings settings,
                                                   CoreCommonOptions options) {
-    throw unsupportedCurrentlyInProtostellar();
+    ProtostellarRequest<UpdateCollectionRequest> request = updateCollectionRequest(core, bucketName, scopeName, collectionName, settings, options);
+    return CoreProtostellarAccessors.async(core,
+        request,
+        (endpoint) -> endpoint.collectionAdminStub().withDeadline(request.deadline()).updateCollection(request.request()),
+        (response) -> null)
+      .thenApply(obj -> null);
   }
 
   @Override
