@@ -4533,6 +4533,10 @@ public class CoreTransactionAttemptContext {
             applyQueryOptions(config, options, expiryRemainingMillis());
         }
 
+        if (pspan != null) {
+            options.parentSpan(pspan.span());
+        }
+
         logger().info(attemptId, "q{} using query params {}", sidx, options.toString());
 
         // This is thread-safe as we're under lock.
