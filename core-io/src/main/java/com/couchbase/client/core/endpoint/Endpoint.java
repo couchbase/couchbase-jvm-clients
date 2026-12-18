@@ -82,6 +82,14 @@ public interface Endpoint extends Stateful<EndpointState> {
   long outstandingRequests();
 
   /**
+   * Requests written to this endpoint and awaiting a response, for periodic stats.  Approximate: read off the event
+   * loop.  Unlike {@link #outstandingRequests()}, also counts pipelined (KV) requests.
+   */
+  default long inflightForStats() {
+    return outstandingRequests();
+  }
+
+  /**
    * Holds the timestamp of the last response received (or 0 if no request ever sent).
    *
    * @return the timestamp of the last response received, in nanoseconds.

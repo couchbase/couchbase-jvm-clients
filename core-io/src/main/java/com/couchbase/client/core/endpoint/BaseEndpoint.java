@@ -57,6 +57,7 @@ import com.couchbase.client.core.io.netty.SslSessionLoggingHandler;
 import com.couchbase.client.core.io.netty.TrafficCaptureHandler;
 import com.couchbase.client.core.io.netty.kv.ChannelAttributes;
 import com.couchbase.client.core.io.netty.kv.ConnectTimings;
+import com.couchbase.client.core.io.netty.kv.KeyValueMessageHandler;
 import com.couchbase.client.core.msg.CancellationReason;
 import com.couchbase.client.core.msg.Request;
 import com.couchbase.client.core.msg.RequestContext;
@@ -869,6 +870,21 @@ public abstract class BaseEndpoint implements Endpoint {
   @Override
   public long outstandingRequests() {
     return outstandingRequests.get();
+  }
+
+  // outstandingRequests isn't maintained for pipelined endpoints, so for KV read the handler's map of written
+  // requests instead (event-loop confined; a racy read of its size is fine for a once-a-second peak).
+  @Override
+  public long inflightForStats() {
+    if (!pipelined) {
+      return outstandingRequests.get();
+    }
+    Channel ch = channel;
+    if (ch == null) {
+      return 0;
+    }
+    KeyValueMessageHandler handler = ch.pipeline().get(KeyValueMessageHandler.class);
+    return handler == null ? 0 : handler.inflightForStats();
   }
 
   // Bytes written to the channel but not yet flushed to the socket.  Read off the event loop: the total is volatile.

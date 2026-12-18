@@ -525,9 +525,6 @@ public class Core implements CoreCouchbaseOps, AutoCloseable {
     request.context().enterPhase(RequestContext.Phase.SDK);
 
     if (registerForTimeout) {
-      if (request instanceof BaseRequest) {
-        ((BaseRequest<R>) request).markInflight();
-      }
       timer.register((Request<Response>) request);
       for (BeforeSendRequestCallback cb : beforeSendRequestCallbacks) {
         cb.beforeSend(request);
