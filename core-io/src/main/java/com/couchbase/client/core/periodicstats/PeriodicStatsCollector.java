@@ -85,10 +85,6 @@ public class PeriodicStatsCollector {
   // Indexed by RetryReason ordinal.
   private final AtomicLongArray retries = new AtomicLongArray(RETRY_REASONS.length);
 
-  // Requests sent into this Core and not yet completed, including retries waiting on a backoff.  Counts requests, not
-  // user operations: SDK-internal requests (e.g. config fetches) and sub-requests (e.g. each replica read) are included.
-  private final LongAdder inflight = new LongAdder();
-
   // Requests of this Core waiting on a retry backoff in the Timer.  Not Timer.outstandingForRetry, which is shared
   // across Cores and also counts other Timer tasks (e.g. the HTTP pools' idle checks, always scheduled).
   // Retries that back off without the Timer aren't counted.
@@ -263,15 +259,6 @@ public class PeriodicStatsCollector {
     retries.incrementAndGet(reason.ordinal());
   }
 
-  // From BaseRequest.  Paired: each request that starts ends exactly once.  Hot path.
-  public void inflightStarted() {
-    inflight.increment();
-  }
-
-  public void inflightEnded() {
-    inflight.decrement();
-  }
-
   // From Timer.  Paired: each retry scheduled ends exactly once, when its task fires or if scheduling fails.
   public void retryWaitStarted() {
     if (enabled) {
@@ -423,24 +410,31 @@ public class PeriodicStatsCollector {
     if (sys != null) {
       sys.sample();
     }
-    sampleWriteBuf();
-    // LongAdder.sum() isn't atomic, so may be briefly off under concurrent updates; fine for a peak.
-    inflightMax = Math.max(inflightMax, inflight.sum());
-    retryWaitMax = Math.max(retryWaitMax, retryWait.sum());
+    long retryWaiting = retryWait.sum();
+    sampleEndpoints(retryWaiting);
+    retryWaitMax = Math.max(retryWaitMax, retryWaiting);
   }
 
   // Called with `this` held.
-  private void sampleWriteBuf() {
+  // In-flight = requests written to an endpoint and awaiting a response, plus requests waiting to retry.  Requests not
+  // yet dispatched to an endpoint (e.g. waiting for a config) are not counted.
+  private void sampleEndpoints(long retryWaiting) {
     CoreContext ctx = coreContext;
     if (ctx == null) {
       return;
     }
     try {
-      long total = ctx.core().endpoints().mapToLong(Endpoint::pendingWriteBytes).sum();
-      writeBufMaxBytes = Math.max(writeBufMaxBytes, total);
+      long writeBuf = 0;
+      long outstanding = 0;
+      for (Endpoint e : (Iterable<Endpoint>) ctx.core().endpoints()::iterator) {
+        writeBuf += e.pendingWriteBytes();
+        outstanding += e.inflightForStats();
+      }
+      writeBufMaxBytes = Math.max(writeBufMaxBytes, writeBuf);
+      inflightMax = Math.max(inflightMax, outstanding + retryWaiting);
     } catch (RuntimeException e) {
       // E.g. the Core is still being constructed.
-      logger.debug("Failed to sample pending write bytes for periodic stats", e);
+      logger.debug("Failed to sample endpoints for periodic stats", e);
     }
   }
 

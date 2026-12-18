@@ -16,6 +16,7 @@
 
 package com.couchbase.client.core.io.netty.kv;
 
+import com.couchbase.client.core.annotation.Stability;
 import com.couchbase.client.core.CoreContext;
 import com.couchbase.client.core.cnc.CbTracing;
 import com.couchbase.client.core.cnc.EventBus;
@@ -191,6 +192,12 @@ public class KeyValueMessageHandler extends ChannelDuplexHandler {
     this.eventBus = endpointContext.environment().eventBus();
     this.bucketName = bucketName;
     this.isInternalTracer = CbTracing.isInternalTracer(endpointContext.coreResources().requestTracer());
+  }
+
+  // For periodic stats, read off the event loop: may be stale.
+  @Stability.Internal
+  public int inflightForStats() {
+    return writtenRequests.size();
   }
 
   private IoConfig io() {

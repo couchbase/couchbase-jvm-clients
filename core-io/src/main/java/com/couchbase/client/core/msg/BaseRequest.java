@@ -32,7 +32,6 @@ import com.couchbase.client.core.retry.RetryStrategy;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import java.util.function.Function;
@@ -54,13 +53,6 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
    */
   private static final AtomicReferenceFieldUpdater<BaseRequest, State> STATE_UPDATER =
     AtomicReferenceFieldUpdater.newUpdater(BaseRequest.class, State.class, "state");
-
-  private static final AtomicIntegerFieldUpdater<BaseRequest> INFLIGHT_UPDATER =
-    AtomicIntegerFieldUpdater.newUpdater(BaseRequest.class, "inflight");
-
-  private static final int INFLIGHT_NOT_COUNTED = 0;
-  private static final int INFLIGHT_COUNTED = 1;
-  private static final int INFLIGHT_RELEASED = 2;
 
   /**
    * Holds the unique ID for this request.
@@ -119,11 +111,6 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
    */
   private volatile Timer.Registration timeoutRegistration;
 
-  // Whether this request is counted in the periodic stats in-flight count.  Each transition happens at most once, so
-  // the request is counted at most once however many times it is sent (retries), and released exactly once if counted.
-  // Do not rename this field without updating INFLIGHT_UPDATER.
-  private volatile int inflight = INFLIGHT_NOT_COUNTED;
-
   public BaseRequest(final Duration timeout, final CoreContext ctx,
                      final RetryStrategy retryStrategy) {
     this(timeout, ctx, retryStrategy, null);
@@ -164,37 +151,10 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
     return response;
   }
 
-  // Called when the request is first sent into the Core.
-  // Note this intentionally doesn't use `timer.outstandingForRetry()`, which can be shared between
-  // multiple Clusters, and also holds a constant stream of background requests from e.g. HTTP
-  // idle checks.
-  @Stability.Internal
-  public void markInflight() {
-    PeriodicStatsCollector periodicStats = ctx.periodicStats();
-    if (periodicStats == null || inflight != INFLIGHT_NOT_COUNTED || !INFLIGHT_UPDATER.compareAndSet(this, INFLIGHT_NOT_COUNTED, INFLIGHT_COUNTED)) {
-      return;
-    }
-    periodicStats.inflightStarted();
-    // It may have completed before it was counted, in which case the completion didn't release it.
-    if (completed()) {
-      releaseInflight();
-    }
-  }
-
-  private void releaseInflight() {
-    if (inflight == INFLIGHT_COUNTED && INFLIGHT_UPDATER.compareAndSet(this, INFLIGHT_COUNTED, INFLIGHT_RELEASED)) {
-      PeriodicStatsCollector periodicStats = ctx.periodicStats();
-      if (periodicStats != null) {
-        periodicStats.inflightEnded();
-      }
-    }
-  }
-
   @Override
   public void succeed(R result) {
     if (STATE_UPDATER.compareAndSet(this, State.INCOMPLETE, State.SUCCEEDED)) {
       cancelTimeoutRegistration();
-      releaseInflight();
       PeriodicStatsCollector periodicStats = ctx.periodicStats();
       if (periodicStats == null) {
         response.complete(result);
@@ -225,7 +185,6 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
   public void fail(Throwable error) {
     if (STATE_UPDATER.compareAndSet(this, State.INCOMPLETE, State.FAILED)) {
       cancelTimeoutRegistration();
-      releaseInflight();
       PeriodicStatsCollector periodicStats = ctx.periodicStats();
       if (periodicStats == null) {
         response.completeExceptionally(error);
@@ -247,7 +206,6 @@ public abstract class BaseRequest<R extends Response> implements Request<R> {
   public void cancel(final CancellationReason reason, Function<Throwable, Throwable> exceptionTranslator) {
     if (STATE_UPDATER.compareAndSet(this, State.INCOMPLETE, State.CANCELLED)) {
       cancelTimeoutRegistration();
-      releaseInflight();
 
       cancellationReason = reason;
       final Throwable exception;
