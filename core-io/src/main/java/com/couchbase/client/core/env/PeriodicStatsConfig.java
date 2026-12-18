@@ -32,6 +32,8 @@ import static com.couchbase.client.core.util.Validators.notNull;
  * <p>
  * The interval can be divided into sub-windows. If any breakdown threshold is met during an interval, the
  * per-sub-window stats are logged as well, so the interval containing the issue can be seen at finer resolution.
+ * <p>
+ * Any setting not specified gets an appropriate default, chosen by the SDK.  Defaults may change between releases.
  */
 @Stability.Volatile
 public class PeriodicStatsConfig {
@@ -68,7 +70,7 @@ public class PeriodicStatsConfig {
     public static final Mode DEFAULT_MODE = Mode.LOG;
     public static final Duration DEFAULT_INTERVAL = Duration.ofMinutes(5);
     public static final int DEFAULT_SUB_WINDOWS = 5;
-    public static final int DEFAULT_SAMPLE_EVERY = 1;
+    public static final int DEFAULT_SAMPLE_EVERY = 100;
 
     public static final Integer DEFAULT_BREAKDOWN_ON_REQUEST_ERRORS = 1;
     public static final Integer DEFAULT_BREAKDOWN_ON_REQUEST_TIMEOUTS = 10;
@@ -230,7 +232,7 @@ public class PeriodicStatsConfig {
 
     /**
      * Time 1 request in this many: latency percentiles, maxima (shown as {@code samp_max}) and the request phase
-     * breakdown then come from that sample.  Counts stay exact.  1 (the default) times every request.
+     * breakdown then come from that sample.  Counts stay exact.  1 times every request.
      * <p>
      * Timing a request costs a little on the thread completing it, often an IO event loop; sampling cuts that cost.
      */
