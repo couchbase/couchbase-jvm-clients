@@ -99,8 +99,35 @@ public interface CoreCommonOptions {
     };
   }
 
-  default CoreCommonOptions withParentSpan(RequestSpan span) {
-    return CoreCommonOptions.of(timeout().orElse(null), retryStrategy().orElse(null), span);
+  /**
+   * Returns options identical to these, except with the given parent span.
+   * <p>
+   * Every other method delegates to these options, so nothing else is lost (such as the client context).
+   */
+  default CoreCommonOptions withParentSpan(@Nullable RequestSpan span) {
+    CoreCommonOptions base = this;
+    Optional<RequestSpan> parentSpan = Optional.ofNullable(span);
+    return new CoreCommonOptions() {
+      @Override
+      public Optional<Duration> timeout() {
+        return base.timeout();
+      }
+
+      @Override
+      public Optional<RetryStrategy> retryStrategy() {
+        return base.retryStrategy();
+      }
+
+      @Override
+      public Optional<RequestSpan> parentSpan() {
+        return parentSpan;
+      }
+
+      @Override
+      public @Nullable Map<String, Object> clientContext() {
+        return base.clientContext();
+      }
+    };
   }
 
 }
