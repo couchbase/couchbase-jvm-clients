@@ -25,6 +25,7 @@ import com.couchbase.client.core.api.query.CoreQueryResult;
 import com.couchbase.client.core.cnc.RequestSpan;
 import com.couchbase.client.core.deps.com.fasterxml.jackson.databind.node.TextNode;
 import com.couchbase.client.core.error.transaction.internal.CoreTransactionFailedException;
+import com.couchbase.client.core.retry.RetryReason;
 import com.couchbase.client.core.transaction.config.CoreMergedTransactionConfig;
 import com.couchbase.client.core.transaction.config.CoreTransactionOptions;
 import com.couchbase.client.core.transaction.config.CoreTransactionsConfig;
@@ -108,6 +109,8 @@ public class CoreTransactions {
             CoreTransactionAttemptContext.LambdaEndNext next = ctx.lambdaEnd(core().transactionsCleanup(), failure, singleQueryTransactionMode);
 
             if (next instanceof CoreTransactionAttemptContext.LambdaEndRetry) {
+                // Counted on the transaction span as its retries attribute.
+                overall.incrementRetryAttempts(Duration.ofNanos(System.nanoTime() - startTime), RetryReason.UNKNOWN);
                 retry.sleepForNextBackoffAndSetShouldRetry();
             } else if (next instanceof CoreTransactionAttemptContext.LambdaEndSuccess) {
                 overall.finish(null);
