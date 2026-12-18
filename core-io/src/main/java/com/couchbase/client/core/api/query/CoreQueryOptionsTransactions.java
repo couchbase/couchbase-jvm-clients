@@ -82,6 +82,7 @@ public class CoreQueryOptionsTransactions implements CoreQueryOptions {
   private Map<String, JsonNode> raw;
   private Boolean metrics;
   private CoreSingleQueryTransactionOptions asTransactionOptions;
+  private @Nullable RequestSpan parentSpan;
 
   private Map<QueryOptionsParameter, ParameterPassthrough> passthroughSettings;
 
@@ -99,6 +100,14 @@ public class CoreQueryOptionsTransactions implements CoreQueryOptions {
       raw = new HashMap<>();
     }
     raw.put(key, value);
+    return this;
+  }
+
+  /**
+   * Overrides the parent span of the query request, so it nests under the transaction span that issued it.
+   */
+  public CoreQueryOptionsTransactions parentSpan(@Nullable RequestSpan parentSpan) {
+    this.parentSpan = parentSpan;
     return this;
   }
 
@@ -272,6 +281,7 @@ public class CoreQueryOptionsTransactions implements CoreQueryOptions {
 
   @Override
   public CoreCommonOptions commonOptions() {
-    return original == null ? CoreCommonOptions.DEFAULT : original.commonOptions();
+    CoreCommonOptions base = original == null ? CoreCommonOptions.DEFAULT : original.commonOptions();
+    return parentSpan == null ? base : base.withParentSpan(parentSpan);
   }
 }
